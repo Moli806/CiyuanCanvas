@@ -7,14 +7,41 @@ export type UploadedFile = { url: string; storageKey: string; bytes: number; mim
 
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "media_files" });
 const objectUrls = new Map<string, string>();
+let mediaSessionEpoch = 0;
 
-export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
-    const blob = typeof input === "string" ? await (await fetch(withLocalProxy(input))).blob() : input;
+export function getMediaStorageEpoch() {
+    return mediaSessionEpoch;
+}
+
+export function resetMediaStorageSession() {
+    mediaSessionEpoch += 1;
+    for (const url of objectUrls.values()) {
+        URL.revokeObjectURL(url);
+    }
+    objectUrls.clear();
+}
+
+export async function uploadMediaFile(input: string | Blob, prefix = "file", options?: { signal?: AbortSignal }): Promise<UploadedFile> {
+    const epoch = mediaSessionEpoch;
+    options?.signal?.throwIfAborted();
+    const blob = typeof input === "string" ? await (await fetch(withLocalProxy(input), { signal: options?.signal })).blob() : input;
+    options?.signal?.throwIfAborted();
+    if (epoch !== mediaSessionEpoch) throw new DOMException("Session changed", "AbortError");
     const storageKey = `${prefix}:${nanoid()}`;
     await store.setItem(storageKey, blob);
+    if (options?.signal?.aborted || epoch !== mediaSessionEpoch) {
+        if (epoch === mediaSessionEpoch) await store.removeItem(storageKey).catch(() => undefined);
+        throw new DOMException("Session changed", "AbortError");
+    }
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     const meta = blob.type.startsWith("video/") ? await readVideoMeta(url) : blob.type.startsWith("audio/") ? await readAudioMeta(url) : {};
+    if (options?.signal?.aborted || epoch !== mediaSessionEpoch) {
+        URL.revokeObjectURL(url);
+        objectUrls.delete(storageKey);
+        if (epoch === mediaSessionEpoch) await store.removeItem(storageKey).catch(() => undefined);
+        throw new DOMException("Session changed", "AbortError");
+    }
     return { url, storageKey, bytes: blob.size, mimeType: blob.type || "application/octet-stream", ...meta };
 }
 
@@ -22,8 +49,9 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
+    const epoch = mediaSessionEpoch;
     const blob = await store.getItem<Blob>(storageKey);
-    if (!blob) return fallback;
+    if (!blob || epoch !== mediaSessionEpoch) return fallback;
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
@@ -34,7 +62,11 @@ export async function getMediaBlob(storageKey: string) {
 }
 
 export async function setMediaBlob(storageKey: string, blob: Blob) {
+    const epoch = mediaSessionEpoch;
     await store.setItem(storageKey, blob);
+    if (epoch !== mediaSessionEpoch) throw new DOMException("Session changed", "AbortError");
+    const previous = objectUrls.get(storageKey);
+    if (previous) URL.revokeObjectURL(previous);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;

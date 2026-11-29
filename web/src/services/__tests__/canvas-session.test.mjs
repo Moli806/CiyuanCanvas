@@ -646,6 +646,45 @@ test("workbench handoff resolves inline URL params, long localStorage payloads, 
     assert.equal(handoffMod.matchWorkbenchModelOption("Seedance-2.5-720p", options), "ciyuan::Seedance-2.5-720p");
     assert.equal(handoffMod.matchWorkbenchModelOption("seedance-2.5-720p", options), "ciyuan::Seedance-2.5-720p");
     assert.equal(handoffMod.matchWorkbenchModelOption("non-existent-model", options), null);
+
+    // Unavailable model long handoff survives 30min localStorage expiry in current tab sessionStorage
+    const sessionData = new Map();
+    const tabSession = {
+        getItem: (key) => sessionData.get(key) ?? null,
+        setItem: (key, val) => sessionData.set(key, val),
+        removeItem: (key) => sessionData.delete(key),
+    };
+    const firstLoad = handoffMod.resolveWorkbenchHandoff({
+        search: "?model=Removed-Video-1.0&handoff=deadbeef",
+        capability: "video",
+        storage,
+        sessionStorage: tabSession,
+        now: 1000 + 10_000,
+    });
+    assert.equal(firstLoad.model, "Removed-Video-1.0");
+    assert.equal(firstLoad.prompt, "超长电影级镜头提示词".repeat(120));
+
+    // Refresh after 45 minutes: localStorage ticket expires, sessionStorage preserves prompt
+    const afterExpiry = handoffMod.resolveWorkbenchHandoff({
+        search: "?model=Removed-Video-1.0&handoff=deadbeef",
+        capability: "video",
+        storage,
+        sessionStorage: tabSession,
+        now: 1000 + 45 * 60 * 1000,
+    });
+    assert.equal(JSON.parse(storeData.get(handoffMod.SHOWCASE_CANVAS_HANDOFF_STORAGE_KEY)).deadbeef, undefined);
+    assert.equal(afterExpiry.model, "Removed-Video-1.0");
+    assert.equal(afterExpiry.prompt, "超长电影级镜头提示词".repeat(120));
+
+    handoffMod.clearWorkbenchHandoffSession(tabSession, "deadbeef");
+    const afterManualSelect = handoffMod.resolveWorkbenchHandoff({
+        search: "?model=Removed-Video-1.0&handoff=deadbeef",
+        capability: "video",
+        storage,
+        sessionStorage: tabSession,
+        now: 1000 + 46 * 60 * 1000,
+    });
+    assert.equal(afterManualSelect.prompt, "");
 });
 
 test("uploadCanvasAsset marks generated media with source=generated while keeping reference uploads unmarked", async () => {
@@ -722,19 +761,25 @@ test("requestCiyuanChatQuestion buffers and parses SSE when WebView response.bod
     assert.deepEqual(deltas, ["柔光霓虹雨夜，", "柔光霓虹雨夜，蓝鲸少女抬头望向浮空岛"]);
 });
 
-test("motion transfer validates both references before upload and uses exact source seconds without a resolution", async () => {
+test("motion transfer validates both references before upload, rounds source seconds to integer, and preserves real media extensions", async () => {
     const requests = [];
     const uploads = [];
+    const mediaBlobs = {
+        motion: new Blob(["fixture"], { type: "video/mp4" }),
+        movClip: new Blob(["mov-bytes"], { type: "application/octet-stream" }),
+    };
     const session = load("services/ciyuan.ts", {
         axios: { __esModule: true, AxiosHeaders, default: { request: async (config) => { requests.push(config); return { data: { task_id: "fixture-task" } }; } } },
         "@/lib/media-size": { inferVideoRatio: () => "auto" },
-        "@/services/image-storage": { imageToDataUrl: async () => "data:image/png;base64,AA==" },
-        "@/services/file-storage": { getMediaBlob: async () => new Blob(["fixture"], { type: "video/mp4" }) },
+        "@/services/image-storage": { imageToDataUrl: async (img) => img.dataUrl || "data:image/png;base64,AA==" },
+        "@/services/file-storage": { getMediaBlob: async (key) => mediaBlobs[key] || null },
     }, {
         window: { location: { origin: "https://canvas.invalid" } }, Blob, FormData,
+        createImageBitmap: async () => { throw new Error("decode failed"); },
         fetch: async (url, init) => {
             if (url === "/api/user/auth/refresh") return Response.json({ success: true, data: { access_token: "fixture", access_expires_at: 9999999999 } });
-            if (url.startsWith("data:")) return new Response(new Blob(["fixture"], { type: "image/png" }));
+            if (url.startsWith("data:image/gif")) return new Response(new Blob([new Uint8Array(2 * 1024 * 1024)], { type: "image/gif" }));
+            if (url.startsWith("data:image/png")) return new Response(new Blob([new Uint8Array(2 * 1024 * 1024)], { type: "image/png" }));
             assert.equal(url, "/api/canvas/assets");
             const name = init.body.get("file").name;
             uploads.push(name);
@@ -751,8 +796,19 @@ test("motion transfer validates both references before upload and uses exact sou
     await assert.rejects(create([{}], [{ ...video, durationMs: 15001 }]), /时长/);
     assert.equal(uploads.length, 0);
     assert.equal((await create([{}], [video])).id, "fixture-task");
-    assert.equal(requests[0].url, "/v1/media/generate");
-    assert.deepEqual(JSON.parse(JSON.stringify(requests[0].data)), { model, prompt: "", params: { duration: 3.75, images: ["https://canvas.invalid/canvas-assets/ref.png"], video_url: ["https://canvas.invalid/canvas-assets/ref.mp4"] } });
+    assert.equal(requests[0].url, "https://canvas.invalid/v1/media/generate");
+    assert.equal(requests[0].baseURL, undefined);
+    assert.equal(requests[0].withCredentials, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(requests[0].data)), { model, prompt: "", params: { duration: 4, images: ["https://canvas.invalid/canvas-assets/ref.png"], video_url: ["https://canvas.invalid/canvas-assets/ref.mp4"] } });
+
+    // Oversized animated GIF skips static canvas compression and keeps .gif; .mov without blob MIME keeps .mov
+    uploads.length = 0;
+    await create(
+        [{ name: "dance.gif", type: "image/gif", dataUrl: "data:image/gif;base64,AA==" }],
+        [{ name: "source.mov", storageKey: "movClip", durationMs: 4200 }],
+    );
+    assert.deepEqual(uploads, ["dance.gif", "source.mov"]);
+    assert.equal(requests[1].data.params.duration, 4);
 });
 
 test("new media-task video submits only its prompt and a pending spec never submits", async () => {
@@ -825,6 +881,69 @@ test("ciyuanSessionFetch refuses WHATWG backslash and tab cross-origin URLs", as
     assert.equal(projectCall.credentials, "include");
 });
 
+test("ciyuanAxios rejects backslash/tab parser-differential URLs and strips credentials cross-origin", async () => {
+    const sent = [];
+    let refreshCalls = 0;
+    const realAxios = await import("axios");
+    const mod = load(
+        "services/ciyuan.ts",
+        {
+            axios: {
+                __esModule: true,
+                AxiosHeaders,
+                default: {
+                    getUri: (cfg) => realAxios.default.getUri(cfg),
+                    isAxiosError: () => false,
+                    request: async (cfg) => {
+                        sent.push({
+                            url: cfg.url,
+                            baseURL: cfg.baseURL,
+                            withCredentials: cfg.withCredentials,
+                            auth: cfg.headers?.get?.("Authorization") ?? null,
+                        });
+                        return { data: { ok: true }, status: 200 };
+                    },
+                },
+            },
+        },
+        {
+            window: { location: { origin: "https://ciyuanweb.cn" } },
+            fetch: async (path) => {
+                if (path === "/api/user/auth/refresh") {
+                    refreshCalls += 1;
+                    return Response.json({ success: true, data: { access_token: "secret-axios-token", access_expires_at: 9999999999 } });
+                }
+                throw new Error(`unexpected fetch: ${path}`);
+            },
+        },
+    );
+
+    await assert.rejects(mod.ciyuanAxios({ baseURL: "https://evil.example", url: "\\\\ciyuanweb.cn/v1/images" }), /Invalid request URL/);
+    await assert.rejects(mod.ciyuanAxios({ baseURL: "https://evil.example", url: "\t//ciyuanweb.cn/v1/images" }), /Invalid request URL/);
+    await assert.rejects(mod.ciyuanAxios({ url: "/\\evil.example/v1/images" }), /Invalid request URL/);
+    await assert.rejects(mod.ciyuanAxios({ url: " //evil.example/v1/images" }), /Invalid request URL/);
+    assert.equal(refreshCalls, 0);
+    assert.equal(sent.length, 0);
+
+    await mod.ciyuanAxios({ baseURL: "https://external.example", url: "/v1/images" });
+    assert.equal(refreshCalls, 0);
+    assert.deepEqual(sent[0], {
+        url: "https://external.example/v1/images",
+        baseURL: undefined,
+        withCredentials: false,
+        auth: null,
+    });
+
+    await mod.ciyuanAxios({ url: "/v1/images/generations" });
+    assert.equal(refreshCalls, 1);
+    assert.deepEqual(sent[1], {
+        url: "https://ciyuanweb.cn/v1/images/generations",
+        baseURL: undefined,
+        withCredentials: true,
+        auth: "Bearer secret-axios-token",
+    });
+});
+
 test("resolveModelPrice evaluates live billing expressions including reference-video surcharge and resolutions", () => {
     const pricing = load("lib/model-pricing.ts");
     const units = { second: "秒", clip: "条", image: "张", request: "次" };
@@ -894,9 +1013,59 @@ test("resolveModelPrice evaluates live billing expressions including reference-v
     const textToken = {
         model_name: "gpt-6-astra",
         billing_mode: "tiered_expr",
-        billing_expr: 'tier("base", p * 3 + c * 15)',
+        billing_expr: 'tier("base", p * 3 + c * 15 + img * 2 + ai * 1 + ao * 4)',
     };
     assert.equal(pricing.resolveModelPrice(textToken, { capability: "text" }), null);
+
+    // billing_plugin_variants fallback when top-level expr is empty or chat-only, plus extra_seconds
+    const hybridMedia = {
+        model_name: "Omini-1.2-pro",
+        billing_mode: "tiered_expr",
+        billing_expr: 'tier("chat", p * 2 + c * 8)',
+        ordinary_pricing: true,
+        billing_plugin_variants: [
+            {
+                plugin_key: "ciyuan-media",
+                billing_mode: "tiered_expr",
+                billing_expr: 'tier("video", u("requests") * 1.2 + u("extra_seconds") * 0.2)',
+            },
+        ],
+    };
+    const omini8s = pricing.resolveModelPrice(hybridMedia, { capability: "video", seconds: 8 });
+    assert.equal(pricing.formatModelUnitPrice(omini8s, units), "¥1.2/条");
+    assert.equal(omini8s.totalPrice, 1.2);
+    const omini13s = pricing.resolveModelPrice(hybridMedia, { capability: "video", seconds: 13 });
+    assert.equal(omini13s.totalPrice, 1.8);
+
+    // u("image_count"), param(), has(null, ...), timezone functions, base-fee detection, and autoGroups ordering
+    const taskImage = {
+        model_name: "wanx-image-v2",
+        billing_mode: "tiered_expr",
+        billing_expr: 'tier("img", u("image_count") * (param("quality") == "high" ? 0.4 : 0.2) * (has(u("tag"), "vip") ? 2 : 1) * (hour("UTC") >= 0 ? 1 : 2))',
+        enable_groups: ["vip", "svip"],
+    };
+    const taskImagePrice = pricing.resolveModelPrice(taskImage, {
+        capability: "image",
+        count: 3,
+        params: { quality: "high", size: "1024x1024" },
+        userGroup: "default",
+        groupRatios: { svip: 0.5, vip: 0.8 },
+        autoGroups: ["vip", "svip"],
+        now: new Date("2026-11-29T08:30:00Z"),
+    });
+    // autoGroups picks "vip" (0.8) first rather than Math.min (0.5): unit = 0.4 * 0.8 = 0.32, total = 3 * 0.32 = 0.96
+    assert.equal(taskImagePrice.unit, "image");
+    assert.equal(taskImagePrice.unitPrice, 0.32);
+    assert.equal(taskImagePrice.totalPrice, 0.96);
+
+    const baseFeeVideo = {
+        model_name: "base-fee-video",
+        billing_mode: "tiered_expr",
+        billing_expr: 'tier("base", 0.2 + u("seconds") * 0.5)',
+    };
+    const baseFee10s = pricing.resolveModelPrice(baseFeeVideo, { capability: "video", seconds: 10 });
+    assert.equal(baseFee10s.hasBaseFee, true);
+    assert.equal(baseFee10s.totalPrice, 5.2);
 });
 
 test("logout clears cached pricing and ignores stale in-flight /api/pricing responses", async () => {
@@ -947,4 +1116,119 @@ test("logout clears cached pricing and ignores stale in-flight /api/pricing resp
     await logoutPromise;
     assert.equal(Object.keys(storeMod.useCiyuanStore.getState().pricing).length, 0);
     assert.equal(storeMod.useCiyuanStore.getState().pricingLoadedAt, 0);
+});
+
+test("same-account group change bypasses pricing throttle and refreshes auto_groups", async () => {
+    let currentGroup = "default";
+    let pricingCalls = 0;
+    const storeMod = load(
+        "stores/use-ciyuan-store.ts",
+        {
+            zustand: { create },
+            "@/stores/use-config-store": {
+                createModelChannel: (item) => item,
+                encodeChannelModel: (channel, id) => `${channel}:${id}`,
+                modelOptionName: (value) => value.split(":").pop() || "",
+                modelOptionsFromChannels: () => [],
+                useConfigStore: {
+                    getState: () => ({ config: { channels: [], imageModel: "", videoModel: "", textModel: "", model: "", videoMode: "reference" } }),
+                    setState: () => {},
+                },
+            },
+            "@/services/ciyuan": {
+                CiyuanUnauthorizedError: class extends Error {},
+                fetchCanvasStorage: async () => ({ storage: null }),
+                fetchCiyuanBootstrap: async () => ({ user: { id: 7, username: "bob", group: currentGroup, quota: 100, used_quota: 0 }, quota_per_unit: 500000, models: [], defaults: {} }),
+                fetchCiyuanPricing: async () => {
+                    pricingCalls += 1;
+                    return {
+                        models: {},
+                        groupRatios: currentGroup === "vip" ? { vip: 0.7 } : { default: 1 },
+                        autoGroups: currentGroup === "vip" ? ["vip", "default"] : ["default"],
+                    };
+                },
+                logoutCiyuan: async () => {},
+                resetCiyuanSession: () => {},
+                setCiyuanCatalog: () => {},
+            },
+            "@/services/canvas-project-sync": { resetCanvasSyncState: () => {} },
+            "@/services/image-attempts": { clearCanvasLocalData: async () => {} },
+        },
+        {
+            window: { location: { origin: "https://ciyuanweb.cn" } },
+            localStorage: { getItem: () => "7", setItem: () => {}, removeItem: () => {} },
+        },
+    );
+
+    await storeMod.useCiyuanStore.getState().refresh();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(pricingCalls, 1);
+    assert.deepEqual(storeMod.useCiyuanStore.getState().autoGroups, ["default"]);
+
+    // Within 2s throttle window, same group does not re-fetch
+    await storeMod.useCiyuanStore.getState().refreshPricing(true);
+    assert.equal(pricingCalls, 1);
+
+    // Group changed on the same account -> bypasses throttle immediately
+    currentGroup = "vip";
+    await storeMod.useCiyuanStore.getState().refresh(true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(pricingCalls, 2);
+    assert.deepEqual(storeMod.useCiyuanStore.getState().groupRatios, { vip: 0.7 });
+    assert.deepEqual(storeMod.useCiyuanStore.getState().autoGroups, ["vip", "default"]);
+});
+
+test("resetImageStorageSession revokes object URLs and blocks stale previewQueue writes across logout", async () => {
+    const stores = new Map();
+    const getStore = (storeName) => {
+        if (!stores.has(storeName)) stores.set(storeName, new Map());
+        const map = stores.get(storeName);
+        return {
+            getItem: async (key) => map.get(key) ?? null,
+            setItem: async (key, val) => map.set(key, val),
+            removeItem: async (key) => map.delete(key),
+            iterate: async () => {},
+        };
+    };
+    const revoked = [];
+    let urlCounter = 0;
+    const thumbReady = deferred();
+    const imgStorage = load(
+        "services/image-storage.ts",
+        {
+            localforage: { createInstance: ({ storeName }) => getStore(storeName) },
+            nanoid: { nanoid: () => "img1" },
+            "@/i18n": { t: (k) => k },
+            "@/stores/use-config-store": { withLocalProxy: (u) => u },
+            "@/lib/image-thumbnail": {
+                createImageThumbnail: async () => {
+                    await thumbReady.promise;
+                    return new Blob(["thumb"], { type: "image/webp" });
+                },
+            },
+        },
+        {
+            Blob,
+            URL: {
+                createObjectURL: () => `blob:test-${++urlCounter}`,
+                revokeObjectURL: (u) => revoked.push(u),
+            },
+            window: { setTimeout, clearTimeout },
+        },
+    );
+
+    stores.get("image_files").set("image:old", new Blob(["raw"], { type: "image/png" }));
+    const resolvedUrl = await imgStorage.resolveImageUrl("image:old", "");
+    assert.equal(resolvedUrl, "blob:test-1");
+
+    // Enqueue background thumbnail generation, then logout/reset before thumbnail finishes
+    await imgStorage.ensureImagePreview("image:old");
+    imgStorage.resetImageStorageSession();
+    assert.deepEqual(revoked, ["blob:test-1"]);
+
+    stores.get("image_previews").clear();
+    thumbReady.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(stores.get("image_previews").size, 0);
+    assert.equal(imgStorage.previewUrlFor("image:old"), undefined);
 });

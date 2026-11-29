@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useMemo, type CSSProperties } from "react";
 import { Image as ImageIcon, LoaderCircle, MessageSquare, Play, Settings2, Square, Video } from "lucide-react";
 import { Button, Segmented } from "antd";
 import { useTranslation } from "react-i18next";
@@ -6,16 +6,20 @@ import { useTranslation } from "react-i18next";
 import { ModelPicker } from "@/components/model-picker";
 import { defaultConfig, modelOptionName, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { getCiyuanModel } from "@/services/ciyuan";
+import { normalizeCanvasVideoSpecParams } from "@/lib/canvas/canvas-generation-helpers";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { buildNodeGenerationContext } from "./canvas-node-generation";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
-import type { CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
+import type { CanvasConnection, CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 
 type CanvasConfigNodePanelProps = {
     node: CanvasNodeData;
+    nodes?: CanvasNodeData[];
+    connections?: CanvasConnection[];
     isRunning: boolean;
     inputSummary: { textCount: number; imageCount: number; videoCount: number; audioCount: number };
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
@@ -24,7 +28,7 @@ type CanvasConfigNodePanelProps = {
     onComposerToggle: () => void;
 };
 
-export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigChange, onGenerate, onStop, onComposerToggle }: CanvasConfigNodePanelProps) {
+export function CanvasConfigNodePanel({ node, nodes, connections, isRunning, inputSummary, onConfigChange, onGenerate, onStop, onComposerToggle }: CanvasConfigNodePanelProps) {
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -33,10 +37,20 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
     const config = buildNodeConfig(globalConfig, node, mode);
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
-    const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
+    const composerPrompt = node.metadata?.composerContent ?? node.metadata?.prompt ?? "";
+    const hasComposerContent = Boolean(composerPrompt.trim());
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const ready = isAiConfigReady(globalConfig, config.model) && !getCiyuanModel(modelOptionName(config.model))?.video?.spec_required;
     const canGenerate = ready && (hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput));
+    const videoSpec = mode === "video" ? getCiyuanModel(modelOptionName(config.model))?.video : undefined;
+    const hasReferenceVideo = useMemo(() => {
+        if (mode !== "video") return false;
+        if (videoSpec?.frames && config.videoMode === "frames") return false;
+        if (nodes && connections) {
+            return buildNodeGenerationContext(node.id, nodes, connections, composerPrompt).referenceVideos.length > 0;
+        }
+        return inputSummary.videoCount > 0;
+    }, [composerPrompt, config.videoMode, connections, inputSummary.videoCount, mode, node.id, nodes, videoSpec?.frames]);
 
     return (
         <div className="flex h-full w-full cursor-move flex-col px-3 pb-3 pt-7 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
@@ -103,7 +117,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, onConfigC
                     fullWidth
                     pricingContext={
                         mode === "video"
-                            ? { hasReferenceVideo: config.videoMode !== "frames" && inputSummary.videoCount > 0, resolution: config.vquality, showTriggerPrice: true }
+                            ? { hasReferenceVideo, resolution: config.vquality, showTriggerPrice: true }
                             : mode === "image"
                               ? { showTriggerPrice: true }
                               : undefined
@@ -157,18 +171,32 @@ function InputChip({ label, value, style }: { label: string; value: string; styl
 }
 
 function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: CanvasGenerationMode): AiConfig {
+    const model = resolveModelForCapability(globalConfig, node.metadata?.model, mode);
+    const rawSize = node.metadata?.size || globalConfig.size || defaultConfig.size;
+    const rawVideoSeconds = node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds;
+    const rawVquality = node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality;
+    const rawVideoMode = node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode;
+    const videoParams =
+        mode === "video"
+            ? normalizeCanvasVideoSpecParams(model, {
+                  videoSeconds: rawVideoSeconds,
+                  vquality: rawVquality,
+                  videoMode: rawVideoMode,
+                  size: rawSize,
+              })
+            : { videoSeconds: rawVideoSeconds, vquality: rawVquality, videoMode: rawVideoMode, size: rawSize };
     return {
         ...globalConfig,
-        model: resolveModelForCapability(globalConfig, node.metadata?.model, mode),
+        model,
         reasoningEffort: node.metadata?.reasoningEffort || globalConfig.reasoningEffort || defaultConfig.reasoningEffort,
         quality: node.metadata?.quality || globalConfig.quality || defaultConfig.quality,
-        size: node.metadata?.size || globalConfig.size || defaultConfig.size,
+        size: videoParams.size,
         background: node.metadata?.background ?? globalConfig.background ?? defaultConfig.background,
-        videoSeconds: node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
-        vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,
+        videoSeconds: videoParams.videoSeconds,
+        vquality: videoParams.vquality,
         videoGenerateAudio: node.metadata?.generateAudio || globalConfig.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node.metadata?.watermark || globalConfig.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode,
+        videoMode: videoParams.videoMode,
         audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
         audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,

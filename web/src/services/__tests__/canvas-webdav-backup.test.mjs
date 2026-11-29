@@ -193,6 +193,7 @@ test("backs up real local and server bytes, then restores copies, safe model cho
     const media = copy.nodes[1].metadata;
     assert.match(media.content, /^\/canvas-assets\//);
     assert.equal(await fixture.local.get(media.storageKey).text(), "local-original");
+    assert.match(fixture.assetState.assets[0]?.data?.serverUrl ?? "", /^\/canvas-assets\//);
     const second = await fixture.restoreAppDataFromWebdav({});
     assert.deepEqual([second.projects, second.assets, second.imageLogs, second.files], [0, 0, 0, 0]);
     assert.equal(fixture.canvasState.deletedProjects.length, 1);
@@ -255,7 +256,7 @@ test("a later backup recovers expired originals from the preceding archive and k
     assert.equal(fixture.dav.get("ciyuan/12/manifest.json"), lastGood);
 });
 
-test("rejects legacy, foreign-owner and damaged archives before creating local projects", async () => {
+test("rejects legacy, foreign-owner and malformed manifests, while skipping missing or damaged individual remote media", async () => {
     const fixture = harness();
     fixture.dav.set("canvas/manifest.json", new Blob(["legacy"]));
     await assert.rejects(fixture.restoreAppDataFromWebdav({}), /noBackup/);
@@ -265,12 +266,68 @@ test("rejects legacy, foreign-owner and damaged archives before creating local p
     await assert.rejects(fixture.restoreAppDataFromWebdav({}), /wrongOwner/);
     fixture.writeManifest({ ...manifest, version: 3 });
     await assert.rejects(fixture.restoreAppDataFromWebdav({}), /invalid/);
-    fixture.writeManifest(manifest);
-    const hash = Object.keys(manifest.files)[0];
-    fixture.dav.set(`ciyuan/12/files/${hash}`, new Blob(["x".repeat(manifest.files[hash].bytes)]));
-    await assert.rejects(fixture.restoreAppDataFromWebdav({}), /missingMedia/);
+
+    // Tampered non-hex media reference still fails before creating local projects
+    const badRefManifest = structuredClone(manifest);
+    badRefManifest.data.projects[0].nodes[0].metadata.content = "media:not-a-valid-sha256";
+    fixture.writeManifest(badRefManifest);
+    await assert.rejects(fixture.restoreAppDataFromWebdav({}), /invalid/);
     assert.equal(fixture.canvasState.projects.length, 1);
     assert.equal(fixture.uploaded.length, 0);
+
+    // Individual corrupted/404 remote media file degrades gracefully without aborting the whole restore
+    fixture.writeManifest(manifest);
+    const hashes = Object.keys(manifest.files);
+    assert.equal(hashes.length, 2);
+    fixture.dav.set(`ciyuan/12/files/${hashes[0]}`, new Blob(["x".repeat(manifest.files[hashes[0]].bytes)]));
+    fixture.local.clear();
+    fixture.assetState.assets = [];
+    fixture.imageStore.clear();
+    const partial = await fixture.restoreAppDataFromWebdav({});
+    assert.equal(partial.projects, 1);
+    assert.equal(partial.files, 1);
+    assert.equal(partial.missingFiles, (manifest.missingFiles || 0) + 1);
+    assert.equal(fixture.uploaded.length, 1);
+});
+
+test("merges duplicate storageKey slots with a later valid server path and sanitizes out-of-range numeric backup fields", async () => {
+    const fixture = harness();
+    fixture.local.clear();
+    fixture.canvasState.projects = [
+        {
+            id: "dup-slot",
+            title: "Slot merge",
+            createdAt: savedAt,
+            updatedAt: savedAt,
+            nodes: [
+                { id: "n1", type: "image", width: -300, height: Number.NaN, position: { x: 0, y: 0 }, metadata: { storageKey: "image:shared", content: "blob:expired", fontSize: -12, count: 0 } },
+                { id: "n2", type: "image", width: 480, height: 320, position: { x: 10, y: 20 }, metadata: { storageKey: "image:shared", content: cloudPath, fontSize: 18, count: 3 } },
+            ],
+            connections: [],
+            chatSessions: [],
+            viewport: { x: 0, y: 0, k: -5 },
+        },
+    ];
+    fixture.assetState.assets = [];
+    fixture.imageStore.clear();
+
+    const summary = await fixture.backupAppDataToWebdav({});
+    assert.equal(summary.files, 1);
+    assert.equal(summary.missingFiles, 0);
+
+    const manifest = await fixture.manifest();
+    const [n1, n2] = manifest.data.projects[0].nodes;
+    assert.match(n1.metadata.content, /^media:[a-f0-9]{64}$/);
+    assert.equal(n1.metadata.content, n2.metadata.content);
+    assert.equal(n1.width, undefined);
+    assert.equal(n1.height, undefined);
+    assert.equal(n1.metadata.fontSize, undefined);
+    assert.equal(n1.metadata.count, undefined);
+    assert.equal(n2.width, 480);
+    assert.equal(n2.height, 320);
+    assert.equal(n2.metadata.fontSize, 18);
+    assert.equal(n2.metadata.count, 3);
+    assert.equal(manifest.data.projects[0].viewport.k, 1);
 });
 
 test("switching accounts during a delayed WebDAV file download prevents upload and data application", async () => {

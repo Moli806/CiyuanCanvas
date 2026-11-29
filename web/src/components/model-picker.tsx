@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { ModelBrandIcon } from "@/components/model-brand-icon";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { imageSizePresets } from "@/lib/media-size";
 import { formatModelUnitPrice, formatMultiplier, resolveModelPrice, type ModelPriceUnit, type ResolvedModelPrice } from "@/lib/model-pricing";
 import { getCiyuanModel } from "@/services/ciyuan";
 import { cn } from "@/lib/utils";
@@ -13,6 +14,7 @@ import { modelOptionLabel, modelOptionName, selectableModelsByCapability, type A
 export type ModelPickerPricingContext = {
     hasReferenceVideo?: boolean;
     resolution?: string;
+    params?: Record<string, unknown>;
     showTriggerPrice?: boolean;
     showDropdownPrice?: boolean;
 };
@@ -35,6 +37,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
     const [open, setOpen] = useState(false);
     const pricing = useCiyuanStore((state) => state.pricing);
     const groupRatios = useCiyuanStore((state) => state.groupRatios);
+    const autoGroups = useCiyuanStore((state) => state.autoGroups);
     const pricingLoadedAt = useCiyuanStore((state) => state.pricingLoadedAt);
     const pricingLoading = useCiyuanStore((state) => state.pricingLoading);
     const userGroup = useCiyuanStore((state) => state.user?.group);
@@ -60,6 +63,20 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
         [t],
     );
 
+    const imagePricingParams = useMemo(() => {
+        if (pricingContext?.params) return pricingContext.params;
+        if (capability !== "image") return undefined;
+        const rawSize = (config.size || "").trim();
+        const resolvedSize = imageSizePresets["1k"][rawSize] || rawSize;
+        const quality = (config.quality || "").trim().toLowerCase();
+        const background = (config.background || "").trim().toLowerCase() === "transparent" ? "transparent" : (config.background || "").trim();
+        return {
+            ...(resolvedSize ? { size: resolvedSize } : {}),
+            ...(quality ? { quality } : {}),
+            ...(background ? { background } : {}),
+        };
+    }, [capability, config.background, config.quality, config.size, pricingContext?.params]);
+
     const resolveOptionPrice = (modelValue: string, allowResolutionRange: boolean): ResolvedModelPrice | null => {
         if (!modelValue) return null;
         const modelName = modelOptionName(modelValue);
@@ -71,6 +88,8 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             resolution: allowResolutionRange ? undefined : pricingContext?.resolution,
             userGroup,
             groupRatios,
+            autoGroups,
+            params: imagePricingParams,
             spec: getCiyuanModel(modelName),
             allowResolutionRange,
         });

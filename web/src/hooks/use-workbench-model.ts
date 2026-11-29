@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { matchWorkbenchModelOption, resolveWorkbenchHandoff } from "@/lib/workbench-handoff";
+import { clearWorkbenchHandoffSession, matchWorkbenchModelOption, resolveWorkbenchHandoff } from "@/lib/workbench-handoff";
 import { modelMatchesCapability, selectableModelsByCapability, useConfigStore } from "@/stores/use-config-store";
 
 export function useWorkbenchModel(capability: "image" | "video", onPrompt: (prompt: string) => void) {
@@ -18,7 +18,13 @@ export function useWorkbenchModel(capability: "image" | "video", onPrompt: (prom
             return;
         }
         if (raw === applied.current) return;
-        const handoff = resolveWorkbenchHandoff({ search: raw, capability, storage: localStorage });
+        const tabSessionStorage = typeof sessionStorage !== "undefined" ? sessionStorage : undefined;
+        const handoff = resolveWorkbenchHandoff({
+            search: raw,
+            capability,
+            storage: typeof localStorage !== "undefined" ? localStorage : undefined,
+            sessionStorage: tabSessionStorage,
+        });
         if (!handoff) {
             applied.current = "";
             return;
@@ -31,6 +37,9 @@ export function useWorkbenchModel(capability: "image" | "video", onPrompt: (prom
             if (!matched) return;
             update(key, matched);
         }
+        if (handoff.handoffId) {
+            clearWorkbenchHandoffSession(tabSessionStorage, handoff.handoffId);
+        }
         setSearch(new URLSearchParams(handoff.cleanedSearch), { replace: true });
     }, [search, capability, config, key, onPrompt, setSearch, update]);
 
@@ -39,10 +48,14 @@ export function useWorkbenchModel(capability: "image" | "video", onPrompt: (prom
     const selectModel = (value: string) => {
         update(key, value);
         setRequested("");
-        if (applied.current) {
+        const tabSessionStorage = typeof sessionStorage !== "undefined" ? sessionStorage : undefined;
+        const handoffId = search.get("handoff")?.trim() || undefined;
+        clearWorkbenchHandoffSession(tabSessionStorage, handoffId);
+        if (applied.current || search.has("model") || search.has("prompt") || search.has("handoff")) {
             const cleaned = new URLSearchParams(search);
             for (const param of ["model", "prompt", "handoff"]) cleaned.delete(param);
             setSearch(cleaned, { replace: true });
+            applied.current = "";
         }
     };
     return { model, unavailableModel: model ? "" : requested, selectModel };

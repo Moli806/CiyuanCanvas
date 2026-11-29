@@ -1,7 +1,9 @@
-import { defaultConfig, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, modelOptionName, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
 import i18n from "@/i18n";
+import { getCiyuanModel } from "@/services/ciyuan";
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { resolveMediaUrl } from "@/services/file-storage";
+import { clampVideoSeconds, inferVideoRatio, parseVideoResolution } from "@/lib/media-size";
 import { imageMetadata, referenceUrl } from "@/lib/canvas/canvas-node-factory";
 import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
@@ -102,19 +104,62 @@ export function getInputSummary(inputs: NodeGenerationInput[]) {
     };
 }
 
+export function normalizeCanvasVideoSpecParams(
+    modelValue: string,
+    raw: { videoSeconds: string; vquality: string; videoMode: string; size: string },
+): { videoSeconds: string; vquality: string; videoMode: string; size: string } {
+    const modelName = modelOptionName(modelValue);
+    const spec = getCiyuanModel(modelName)?.video;
+    if (!spec || spec.spec_required) return raw;
+    if (spec.prompt_only) {
+        return { videoSeconds: "", vquality: "", videoMode: "reference", size: "" };
+    }
+    const videoMode = !spec.frames ? "reference" : raw.videoMode === "reference" ? "reference" : "frames";
+    const isOminiFrames = /^omini-/i.test(modelName) && Boolean(spec.frames) && videoMode === "frames";
+    const maxSeconds = isOminiFrames ? Math.min(10, spec.max_seconds) : spec.max_seconds;
+    const videoSeconds = clampVideoSeconds(raw.videoSeconds || "6", spec.min_seconds, maxSeconds);
+    const parsedRes = parseVideoResolution(raw.vquality);
+    const vquality = !spec.resolutions?.length
+        ? ""
+        : spec.resolutions.some((value) => value.replace(/p$/i, "").toLowerCase() === parsedRes.toLowerCase())
+          ? parsedRes
+          : parseVideoResolution(spec.default_resolution);
+    const selectedRatio = inferVideoRatio(raw.size || "auto");
+    const size = !spec.aspect_ratios?.length
+        ? ""
+        : selectedRatio !== "auto" && !spec.aspect_ratios.includes(selectedRatio)
+          ? spec.aspect_ratios.find((value) => value !== "auto") || "auto"
+          : raw.size;
+    return { videoSeconds, vquality, videoMode, size };
+}
+
 export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | undefined, mode: CanvasNodeGenerationMode): AiConfig {
+    const model = resolveModelForCapability(config, node?.metadata?.model, mode);
+    const rawSize = node?.metadata?.size || config.size || defaultConfig.size;
+    const rawVideoSeconds = node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds;
+    const rawVquality = node?.metadata?.vquality || config.vquality || defaultConfig.vquality;
+    const rawVideoMode = node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode;
+    const videoParams =
+        mode === "video"
+            ? normalizeCanvasVideoSpecParams(model, {
+                  videoSeconds: rawVideoSeconds,
+                  vquality: rawVquality,
+                  videoMode: rawVideoMode,
+                  size: rawSize,
+              })
+            : { videoSeconds: rawVideoSeconds, vquality: rawVquality, videoMode: rawVideoMode, size: rawSize };
     return {
         ...config,
-        model: resolveModelForCapability(config, node?.metadata?.model, mode),
+        model,
         reasoningEffort: node?.metadata?.reasoningEffort || config.reasoningEffort || defaultConfig.reasoningEffort,
         quality: node?.metadata?.quality || config.quality || defaultConfig.quality,
-        size: node?.metadata?.size || config.size || defaultConfig.size,
+        size: videoParams.size,
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
-        videoSeconds: node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
-        vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,
+        videoSeconds: videoParams.videoSeconds,
+        vquality: videoParams.vquality,
         videoGenerateAudio: node?.metadata?.generateAudio || config.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node?.metadata?.watermark || config.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode,
+        videoMode: videoParams.videoMode,
         audioVoice: node?.metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice,
         audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,

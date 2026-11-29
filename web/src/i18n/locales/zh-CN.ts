@@ -230,6 +230,7 @@ export default {
         priceBySourceDuration: "按源视频时长计费",
         priceByClip: "按条计费",
         priceBreakdownSeconds: "{{unit}} × {{seconds}}秒",
+        priceWithBaseFee: "含起步价 · {{seconds}}秒",
         priceBreakdownImages: "{{unit}} × {{count}}张",
     },
     promptOptimizer: {

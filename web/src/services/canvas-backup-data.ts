@@ -19,15 +19,62 @@ function list(value: unknown): unknown[] {
     return Array.isArray(value) ? value : [];
 }
 
+const MAX_COORDINATE = 1_000_000;
+const MAX_DIMENSION = 20_000;
+const MAX_FONT_SIZE = 400;
+const MAX_ITEM_COUNT = 50;
+const MAX_LOG_COUNT = 1_000;
+const MAX_MEDIA_BYTES = 10 * 1024 * 1024 * 1024;
+const MAX_DURATION_MS = 24 * 60 * 60 * 1000;
+
+const POSITIVE_DIMENSION_KEYS = new Set(["width", "height", "naturalWidth", "naturalHeight"]);
+const POSITIVE_COUNT_KEYS = new Set(["count", "textCount"]);
+const NON_NEGATIVE_LOG_COUNT_KEYS = new Set(["successCount", "failCount", "imageCount"]);
+
 function coordinate(value: unknown) {
-    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+    if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+    return Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, value));
+}
+
+function sanitizeNumericField(key: string, value: number): number | undefined {
+    if (!Number.isFinite(value)) return undefined;
+    if (POSITIVE_DIMENSION_KEYS.has(key)) {
+        if (value <= 0) return undefined;
+        return Math.min(MAX_DIMENSION, Math.max(1, value));
+    }
+    if (key === "fontSize") {
+        if (value <= 0) return undefined;
+        return Math.min(MAX_FONT_SIZE, Math.max(6, value));
+    }
+    if (POSITIVE_COUNT_KEYS.has(key)) {
+        if (value <= 0) return undefined;
+        return Math.min(MAX_ITEM_COUNT, Math.max(1, Math.round(value)));
+    }
+    if (key === "bytes") {
+        if (value < 0) return undefined;
+        return Math.min(MAX_MEDIA_BYTES, Math.floor(value));
+    }
+    if (key === "durationMs") {
+        if (value < 0) return undefined;
+        return Math.min(MAX_DURATION_MS, value);
+    }
+    if (NON_NEGATIVE_LOG_COUNT_KEYS.has(key)) {
+        if (value < 0) return undefined;
+        return Math.min(MAX_LOG_COUNT, Math.floor(value));
+    }
+    return value >= 0 ? value : undefined;
 }
 
 function fields(source: Row, keys: string) {
     const result: Row = {};
     for (const key of keys.split(" ")) {
         const value = source[key];
-        if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") result[key] = value;
+        if (typeof value === "string" || typeof value === "boolean") {
+            result[key] = value;
+        } else if (typeof value === "number") {
+            const sanitized = sanitizeNumericField(key, value);
+            if (sanitized !== undefined) result[key] = sanitized;
+        }
     }
     return result;
 }
@@ -40,10 +87,12 @@ export function projectBackupData(input: unknown, media: MediaReference, catalog
     const attachment = (value: unknown, key: string) => {
         const item = row(value);
         const url = media(text(item[key]), text(item.storageKey), text(item.serverUrl) || text(item.url));
+        const hasServerUrl = url.startsWith("/canvas-assets/");
         return {
             ...fields(item, "id name title type prompt text width height durationMs naturalWidth naturalHeight bytes mimeType"),
             ...(item.status ? { status: item.status === "loading" ? "idle" : text(item.status) } : {}),
             [key]: url,
+            ...(hasServerUrl ? { serverUrl: url } : {}),
             ...(storedKeys?.has(url) ? { storageKey: storedKeys.get(url) } : {}),
         };
     };
@@ -82,7 +131,7 @@ export function projectBackupData(input: unknown, media: MediaReference, catalog
         return {
             ...fields(item, "id title createdAt updatedAt showImageInfo backgroundMode"),
             activeChatId: text(item.activeChatId) || null,
-            viewport: { x: coordinate(viewport.x), y: coordinate(viewport.y), k: zoom > 0 ? zoom : 1 },
+            viewport: { x: coordinate(viewport.x), y: coordinate(viewport.y), k: zoom > 0 ? Math.min(20, Math.max(0.05, zoom)) : 1 },
             nodes: list(item.nodes).map(node),
             connections: list(item.connections).map((entry) => fields(row(entry), "id fromNodeId toNodeId")),
             chatSessions: list(item.chatSessions).map((entry) => {
@@ -118,7 +167,7 @@ export function projectBackupData(input: unknown, media: MediaReference, catalog
         const config = row(item.config);
         return {
             id: text(item.id),
-            createdAt: typeof item.createdAt === "number" ? item.createdAt : 0,
+            createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) && item.createdAt >= 0 ? Math.floor(item.createdAt) : 0,
             ...fields(item, "title prompt time durationMs successCount failCount imageCount size quality resolution seconds"),
             model: model(item.model),
             config: { ...fields(config, "quality size count vquality videoSeconds videoGenerateAudio videoWatermark videoMode"), model: model(config.model), imageModel: model(config.imageModel), videoModel: model(config.videoModel) },

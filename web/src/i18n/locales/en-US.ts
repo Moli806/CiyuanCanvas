@@ -230,6 +230,7 @@ export default {
         priceBySourceDuration: "Billed by source video duration",
         priceByClip: "Flat per clip",
         priceBreakdownSeconds: "{{unit}} × {{seconds}}s",
+        priceWithBaseFee: "Includes base fee · {{seconds}}s",
         priceBreakdownImages: "{{unit}} × {{count}}",
     },
     promptOptimizer: {

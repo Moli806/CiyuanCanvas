@@ -41,12 +41,12 @@ export function VideoSettingsPanel({ config, model: modelOverride, onConfigChang
         : resolutionOptions;
     const ratioItems = spec ? (spec.aspect_ratios?.length ? videoRatioOptions.filter((item) => spec.aspect_ratios!.includes(item.value)) : []) : videoRatioOptions;
     const modeItems = spec && !spec.frames ? videoModeOptions.filter((item) => item.value === "reference") : videoModeOptions;
-    const minSeconds = spec?.min_seconds ?? VIDEO_SECONDS_MIN;
+    const minSeconds = Math.max(1, Math.round(spec?.min_seconds ?? VIDEO_SECONDS_MIN));
     const videoMode = normalizeVideoModeValue(config.videoMode);
     const isOminiFrames = /^omini-/i.test(modelName) && Boolean(spec?.frames) && videoMode === "frames";
-    const maxSeconds = isOminiFrames ? Math.min(10, spec?.max_seconds ?? VIDEO_SECONDS_MAX) : (spec?.max_seconds ?? VIDEO_SECONDS_MAX);
-    const allowDecimalSeconds = usesSourceVideoDuration(spec);
-    const seconds = Number(clampVideoSeconds(config.videoSeconds || "6", minSeconds, maxSeconds, allowDecimalSeconds));
+    const maxSeconds = Math.max(minSeconds, Math.round(isOminiFrames ? Math.min(10, spec?.max_seconds ?? VIDEO_SECONDS_MAX) : (spec?.max_seconds ?? VIDEO_SECONDS_MAX)));
+    const isSourceDuration = usesSourceVideoDuration(spec);
+    const seconds = Number(clampVideoSeconds(config.videoSeconds || "6", minSeconds, maxSeconds));
     const resolution = parseVideoResolution(config.vquality);
     const selectedRatio = inferVideoRatio(config.size || "auto");
     const dimensions = readVideoDimensions(config.size || "auto", resolution, selectedRatio);
@@ -61,11 +61,12 @@ export function VideoSettingsPanel({ config, model: modelOverride, onConfigChang
 
     useEffect(() => {
         if (!spec || spec.prompt_only || spec.spec_required) return;
-        const effectiveMax = isOminiFrames ? Math.min(10, spec.max_seconds) : spec.max_seconds;
-        const rawSeconds = Number(clampVideoSeconds(config.videoSeconds || "6", spec.min_seconds, effectiveMax, usesSourceVideoDuration(spec)));
-        const nextSeconds = Math.min(effectiveMax, Math.max(spec.min_seconds, rawSeconds));
+        const effectiveMin = Math.max(1, Math.round(spec.min_seconds));
+        const effectiveMax = Math.max(effectiveMin, Math.round(isOminiFrames ? Math.min(10, spec.max_seconds) : spec.max_seconds));
+        const rawSeconds = Number(clampVideoSeconds(config.videoSeconds || "6", effectiveMin, effectiveMax));
+        const nextSeconds = Math.min(effectiveMax, Math.max(effectiveMin, rawSeconds));
         if (String(nextSeconds) !== String(config.videoSeconds || "6")) onConfigChange("videoSeconds", String(nextSeconds));
-        if (spec.resolutions.length && !spec.resolutions.some((value) => value.replace(/p$/i, "") === resolution)) {
+        if (spec.resolutions.length && !spec.resolutions.some((value) => value.replace(/p$/i, "").toLowerCase() === resolution.toLowerCase())) {
             onConfigChange("vquality", spec.default_resolution.replace(/p$/i, ""));
         }
         if (!spec.frames && videoMode === "frames") onConfigChange("videoMode", "reference");
@@ -146,9 +147,9 @@ export function VideoSettingsPanel({ config, model: modelOverride, onConfigChang
                     </>
                 )}
                 <SettingGroup title={t("settingsPanels.video.seconds")} color={theme.node.muted}>
-                    {allowDecimalSeconds ? <span className="text-sm">{t("workbench.sourceVideoDuration")}</span> : <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
-                        <Slider className="min-w-0 flex-1" min={minSeconds} max={maxSeconds} step={allowDecimalSeconds ? 0.01 : 1} value={seconds} onChange={(value) => onConfigChange("videoSeconds", String(Array.isArray(value) ? value[0] : value))} />
-                        <SecondsInput value={seconds} min={minSeconds} max={maxSeconds} allowDecimal={allowDecimalSeconds} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
+                    {isSourceDuration ? <span className="text-sm">{t("workbench.sourceVideoDuration")}</span> : <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
+                        <Slider className="min-w-0 flex-1" min={minSeconds} max={maxSeconds} step={1} value={seconds} onChange={(value) => onConfigChange("videoSeconds", String(Math.round(Array.isArray(value) ? value[0] : value)))} />
+                        <SecondsInput value={seconds} min={minSeconds} max={maxSeconds} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
                         <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>s</span>
                     </div>}
                 </SettingGroup>
@@ -167,7 +168,8 @@ export function VideoSettingsPanel({ config, model: modelOverride, onConfigChang
 }
 
 export function videoResolutionLabel(value: string) {
-    return `${parseVideoResolution(value)}p`;
+    const parsed = parseVideoResolution(value);
+    return /[kp]$/i.test(parsed) ? parsed : `${parsed}p`;
 }
 
 export function videoSizeLabel(value: string) {
@@ -178,7 +180,7 @@ export function videoSizeLabel(value: string) {
 export function videoSecondsLabel(value: string) {
     if (String(value).trim() === "-1") return i18n.t("settingsPanels.video.smart");
     const num = Number(value);
-    return `${Number.isInteger(num) ? num : value || "6"}s`;
+    return `${Number.isFinite(num) && num > 0 ? Math.round(num) : 6}s`;
 }
 
 export function videoModeLabel(value: string) {
@@ -235,11 +237,13 @@ function ResolutionInput({ value, theme, onChange }: { value: string; theme: Can
     );
 }
 
-function SecondsInput({ value, min, max, allowDecimal = false, theme, onCommit }: { value: number; min: number; max: number; allowDecimal?: boolean; theme: CanvasTheme; onCommit: (value: number) => void }) {
+function SecondsInput({ value, min, max, theme, onCommit }: { value: number; min: number; max: number; theme: CanvasTheme; onCommit: (value: number) => void }) {
+    const safeMin = Math.max(1, Math.round(min));
+    const safeMax = Math.max(safeMin, Math.round(max));
     const commit = (input: HTMLInputElement) => {
-        const raw = Number(input.value) || min;
-        const rounded = allowDecimal ? Math.round(raw * 100) / 100 : Math.floor(raw);
-        const next = Math.min(max, Math.max(min, rounded));
+        const raw = Number(input.value);
+        const rounded = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : safeMin;
+        const next = Math.min(safeMax, Math.max(safeMin, rounded));
         input.value = String(next);
         onCommit(next);
     };
@@ -248,9 +252,9 @@ function SecondsInput({ value, min, max, allowDecimal = false, theme, onCommit }
         <label className="flex h-9 w-[68px] shrink-0 overflow-hidden rounded-xl text-sm" style={{ background: theme.node.fill, color: theme.node.text }}>
             <input
                 type="number"
-                min={min}
-                max={max}
-                step={allowDecimal ? "0.01" : "1"}
+                min={safeMin}
+                max={safeMax}
+                step={1}
                 className="min-w-0 flex-1 bg-transparent px-2 text-center outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 defaultValue={value}
                 key={value}

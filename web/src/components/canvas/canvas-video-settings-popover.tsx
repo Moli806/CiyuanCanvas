@@ -5,6 +5,7 @@ import { Button } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
+import { normalizeCanvasVideoSpecParams } from "@/lib/canvas/canvas-generation-helpers";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { modelOptionName, type AiConfig } from "@/stores/use-config-store";
@@ -20,7 +21,20 @@ type CanvasVideoSettingsPopoverProps = {
 export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
     const { t } = useTranslation();
     const spec = getCiyuanModel(modelOptionName(config.model))?.video;
-    const label = [spec?.resolutions?.length ? videoResolutionLabel(config.vquality) : "", spec?.aspect_ratios?.length ? videoSizeLabel(config.size) : "", usesSourceVideoDuration(spec) ? t("workbench.sourceVideoDuration") : videoSecondsLabel(config.videoSeconds), spec?.frames ? videoModeLabel(config.videoMode) : ""].filter(Boolean).join(" · ");
+    const normalized = normalizeCanvasVideoSpecParams(config.model, {
+        videoSeconds: config.videoSeconds,
+        vquality: config.vquality,
+        videoMode: config.videoMode,
+        size: config.size,
+    });
+    const label = [
+        spec?.resolutions?.length ? videoResolutionLabel(normalized.vquality) : "",
+        spec?.aspect_ratios?.length ? videoSizeLabel(normalized.size) : "",
+        usesSourceVideoDuration(spec) ? t("workbench.sourceVideoDuration") : videoSecondsLabel(normalized.videoSeconds),
+        spec?.frames ? videoModeLabel(normalized.videoMode) : "",
+    ]
+        .filter(Boolean)
+        .join(" · ");
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);

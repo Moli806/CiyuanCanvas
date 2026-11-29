@@ -99,3 +99,85 @@ test("unavailable explicit selections are preserved for every generation capabil
         expect(resolveModelForCapability(config, `removed::${capability}`, capability)).toBe(`removed::${capability}`);
     }
 });
+
+test("buildGenerationConfig clamps node video seconds to positive integers, caps Omini frames at 10s, and resets unsupported frames mode", async () => {
+    const { setCiyuanCatalog } = await import("../src/services/ciyuan");
+    const { videoResolutionLabel } = await import("../src/components/video-settings-panel");
+    try {
+        setCiyuanCatalog([
+            {
+                id: "Omini-1.2-flash-720p",
+                capability: "video",
+                transport: "media-task",
+                video: {
+                    min_seconds: 3,
+                    max_seconds: 15,
+                    resolutions: ["720p"],
+                    default_resolution: "720p",
+                    max_images: 3,
+                    max_videos: 0,
+                    max_audios: 0,
+                    frames: true,
+                    aspect_ratios: ["16:9", "9:16"],
+                },
+            },
+            {
+                id: "grok-imagine-video-1.5",
+                capability: "video",
+                transport: "media-task",
+                video: {
+                    min_seconds: 1,
+                    max_seconds: 15,
+                    resolutions: ["480p", "720p", "1080p"],
+                    default_resolution: "720p",
+                    max_images: 14,
+                    max_videos: 0,
+                    max_audios: 0,
+                    frames: false,
+                    aspect_ratios: ["16:9", "9:16", "1:1"],
+                },
+            },
+        ]);
+        const extendedConfig: AiConfig = {
+            ...config,
+            channels: [
+                {
+                    ...config.channels[0],
+                    models: [
+                        ...config.channels[0].models,
+                        { name: "Omini-1.2-flash-720p", capability: "video" },
+                        { name: "grok-imagine-video-1.5", capability: "video" },
+                    ],
+                },
+            ],
+        };
+        const ominiFramesNode: CanvasNodeData = {
+            id: "omini-node",
+            type: CanvasNodeType.Video,
+            title: "Omini",
+            position: { x: 0, y: 0 },
+            width: 320,
+            height: 180,
+            metadata: { model: "ciyuan::Omini-1.2-flash-720p", seconds: "14.6", videoMode: "frames", vquality: "2k", size: "4:3" },
+        };
+        const ominiBuilt = buildGenerationConfig(extendedConfig, ominiFramesNode, "video");
+        expect(ominiBuilt.videoSeconds).toBe("10");
+        expect(ominiBuilt.vquality).toBe("720");
+        expect(ominiBuilt.size).toBe("16:9");
+        expect(ominiBuilt.videoMode).toBe("frames");
+
+        const nonFramesNode: CanvasNodeData = {
+            ...ominiFramesNode,
+            metadata: { model: "ciyuan::grok-imagine-video-1.5", seconds: "6.4", videoMode: "frames" },
+        };
+        const grokBuilt = buildGenerationConfig(extendedConfig, nonFramesNode, "video");
+        expect(grokBuilt.videoSeconds).toBe("6");
+        expect(grokBuilt.videoMode).toBe("reference");
+
+        expect(videoResolutionLabel("2k")).toBe("2k");
+        expect(videoResolutionLabel("4k")).toBe("4k");
+        expect(videoResolutionLabel("1080")).toBe("1080p");
+    } finally {
+        setCiyuanCatalog([]);
+    }
+});

@@ -99,10 +99,12 @@ export function readMediaDimensions(size: string, scale: string, ratio: string) 
     return parsePixelSize(computed) || { width: 0, height: 0 };
 }
 
-export function clampVideoSeconds(value: string, minSeconds = VIDEO_SECONDS_MIN, maxSeconds = VIDEO_SECONDS_MAX, allowDecimal = false) {
-    const num = Number(value) || 6;
-    const seconds = allowDecimal ? Math.round(num * 100) / 100 : Math.floor(num);
-    return String(Math.max(minSeconds, Math.min(maxSeconds, seconds)));
+export function clampVideoSeconds(value: string, minSeconds = VIDEO_SECONDS_MIN, maxSeconds = VIDEO_SECONDS_MAX, _allowDecimal = false) {
+    const min = Math.max(1, Math.round(minSeconds));
+    const max = Math.max(min, Math.round(maxSeconds));
+    const num = Number(value);
+    const seconds = Number.isFinite(num) && num > 0 ? Math.round(num) : 6;
+    return String(Math.max(min, Math.min(max, seconds)));
 }
 
 export function parseVideoResolution(value: string | undefined) {

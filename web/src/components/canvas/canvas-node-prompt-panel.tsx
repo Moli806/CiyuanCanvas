@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
@@ -6,16 +6,19 @@ import { useTranslation } from "react-i18next";
 import { ModelPicker } from "@/components/model-picker";
 import { getCiyuanModel } from "@/services/ciyuan";
 import { defaultConfig, modelOptionName, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { normalizeCanvasVideoSpecParams } from "@/lib/canvas/canvas-generation-helpers";
+import { getGroupResourceNodes, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
+import { buildNodeGenerationContext } from "./canvas-node-generation";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
-import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
-import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
+import { CanvasNodeType, type CanvasConnection, type CanvasGenerationMode, type CanvasNodeData } from "@/types/canvas";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
@@ -29,6 +32,7 @@ type CanvasNodePromptPanelProps = {
     onStop: (nodeId: string) => void;
     mentionReferences?: CanvasResourceReference[];
     nodes: CanvasNodeData[];
+    connections?: CanvasConnection[];
     connectedNodes?: CanvasNodeData[];
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
@@ -36,7 +40,7 @@ type CanvasNodePromptPanelProps = {
     modeOverride?: CanvasNodeGenerationMode; // Plugin nodes set their generation type through useBuiltinPanel.mode.
 };
 
-export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, nodes, connections, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -50,6 +54,23 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const isEditingExistingContent = hasTextContent || hasImageContent;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
+    const videoSpec = mode === "video" ? getCiyuanModel(modelOptionName(config.model))?.video : undefined;
+    const hasReferenceVideo = useMemo(() => {
+        if (mode !== "video") return false;
+        if (videoSpec?.frames && config.videoMode === "frames") return false;
+        if (connections) {
+            return buildNodeGenerationContext(node.id, nodes, connections, prompt).referenceVideos.length > 0;
+        }
+        return connectedNodes.some((item) => {
+            if (item.type === CanvasNodeType.Video && item.metadata?.content) return true;
+            if (item.type === CanvasNodeType.Group) {
+                return getGroupResourceNodes(item.id, nodes).some(
+                    (child) => (child.type === CanvasNodeType.Video && Boolean(child.metadata?.content)) || getNodeDefinition(child.type)?.resource?.(child)?.kind === "video",
+                );
+            }
+            return getNodeDefinition(item.type)?.resource?.(item)?.kind === "video";
+        });
+    }, [config.videoMode, connectedNodes, connections, mode, node.id, nodes, prompt, videoSpec?.frames]);
 
     // Restore prompts only when switching nodes; preserve the current input after generation on the same node.
     useEffect(() => {
@@ -122,7 +143,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                                 onMissingConfig={() => openConfigDialog(true)}
                                 className="max-w-[190px]"
                                 pricingContext={{
-                                    hasReferenceVideo: config.videoMode !== "frames" && connectedNodes.some((item) => item.type === CanvasNodeType.Video),
+                                    hasReferenceVideo,
                                     resolution: config.vquality,
                                     showTriggerPrice: false,
                                 }}
@@ -184,18 +205,32 @@ function defaultMode(type: CanvasNodeData["type"]): CanvasNodeGenerationMode {
 }
 
 function buildNodeConfig(globalConfig: AiConfig, node: CanvasNodeData, mode: CanvasNodeGenerationMode): AiConfig {
+    const model = resolveModelForCapability(globalConfig, node.metadata?.model, mode);
+    const rawSize = node.metadata?.size || globalConfig.size || defaultConfig.size;
+    const rawVideoSeconds = node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds;
+    const rawVquality = node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality;
+    const rawVideoMode = node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode;
+    const videoParams =
+        mode === "video"
+            ? normalizeCanvasVideoSpecParams(model, {
+                  videoSeconds: rawVideoSeconds,
+                  vquality: rawVquality,
+                  videoMode: rawVideoMode,
+                  size: rawSize,
+              })
+            : { videoSeconds: rawVideoSeconds, vquality: rawVquality, videoMode: rawVideoMode, size: rawSize };
     return {
         ...globalConfig,
-        model: resolveModelForCapability(globalConfig, node.metadata?.model, mode),
+        model,
         reasoningEffort: node.metadata?.reasoningEffort || globalConfig.reasoningEffort || defaultConfig.reasoningEffort,
         quality: node.metadata?.quality || globalConfig.quality || defaultConfig.quality,
-        size: node.metadata?.size || globalConfig.size || defaultConfig.size,
+        size: videoParams.size,
         background: node.metadata?.background ?? globalConfig.background ?? defaultConfig.background,
-        videoSeconds: node.metadata?.seconds || globalConfig.videoSeconds || defaultConfig.videoSeconds,
-        vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,
+        videoSeconds: videoParams.videoSeconds,
+        vquality: videoParams.vquality,
         videoGenerateAudio: node.metadata?.generateAudio || globalConfig.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node.metadata?.watermark || globalConfig.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode,
+        videoMode: videoParams.videoMode,
         audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
         audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,

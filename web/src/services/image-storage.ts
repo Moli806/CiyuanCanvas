@@ -25,12 +25,31 @@ const previewUrls = new Map<string, string>();
 const previewListeners = new Set<() => void>();
 let previewRevision = 0;
 let previewQueue: Promise<unknown> = Promise.resolve();
+let storageSessionEpoch = 0;
 const IMAGE_PREVIEW_VERSION = 1;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const IMAGE_REMOTE_LOAD_TIMEOUT_MS = 10 * 60_000;
 const IMAGE_DECODE_TIMEOUT_MS = 10_000;
 const IMAGE_RESPONSE_ERROR = "ImageResponseError";
 const IMAGE_TIMEOUT_ERROR = "ImageTimeoutError";
+
+export function getImageStorageEpoch() {
+    return storageSessionEpoch;
+}
+
+export function resetImageStorageSession() {
+    storageSessionEpoch += 1;
+    for (const url of objectUrls.values()) {
+        URL.revokeObjectURL(url);
+    }
+    objectUrls.clear();
+    for (const url of previewUrls.values()) {
+        URL.revokeObjectURL(url);
+    }
+    previewUrls.clear();
+    previewRevision += 1;
+    previewListeners.forEach((listener) => listener());
+}
 
 type StoredImagePreview = { version: number; blob?: Blob };
 
@@ -52,20 +71,29 @@ export async function uploadImage(input: string | Blob, options?: ImageReadOptio
 }
 
 async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<UploadedImage> {
+    const epoch = storageSessionEpoch;
     const storageKey = `image:${nanoid()}`;
     const url = URL.createObjectURL(blob);
+    let persisted = false;
     try {
         const meta = await loadImageMeta(url, options);
         if (!meta) throw new Error(i18n.t("common.imageReadFailed"));
         throwIfAborted(options?.signal);
+        if (epoch !== storageSessionEpoch) throw new DOMException("Session changed", "AbortError");
         await store.setItem(storageKey, blob);
+        persisted = true;
         throwIfAborted(options?.signal);
+        if (epoch !== storageSessionEpoch) throw new DOMException("Session changed", "AbortError");
         objectUrls.set(storageKey, url);
-        await storeImagePreview(storageKey, blob);
+        await storeImagePreview(storageKey, blob, epoch);
+        if (epoch !== storageSessionEpoch) throw new DOMException("Session changed", "AbortError");
         return { url, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType: blob.type.startsWith("image/") ? blob.type : "" };
     } catch (error) {
         URL.revokeObjectURL(url);
-        await store.removeItem(storageKey).catch(() => undefined);
+        objectUrls.delete(storageKey);
+        if (persisted && epoch === storageSessionEpoch) {
+            await store.removeItem(storageKey).catch(() => undefined);
+        }
         throw error;
     }
 }
@@ -146,8 +174,9 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
+    const epoch = storageSessionEpoch;
     const blob = await store.getItem<Blob>(storageKey);
-    if (!blob) return fallback;
+    if (!blob || epoch !== storageSessionEpoch) return fallback;
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
@@ -178,29 +207,37 @@ export async function ensureImagePreview(storageKey?: string) {
     if (!storageKey) return undefined;
     const cached = previewUrls.get(storageKey);
     if (cached) return cached;
+    const epoch = storageSessionEpoch;
     const stored = await previewStore.getItem<StoredImagePreview>(storageKey).catch(() => null);
+    if (epoch !== storageSessionEpoch) return undefined;
     if (stored?.version === IMAGE_PREVIEW_VERSION) return stored.blob ? cacheImagePreview(storageKey, stored.blob) : undefined;
-    queueImagePreview(storageKey);
+    queueImagePreview(storageKey, epoch);
     return undefined;
 }
 
 // 缩略图生成排成一队，避免一次打开大量图片时同时解码。
-function queueImagePreview(storageKey: string) {
+function queueImagePreview(storageKey: string, epoch = storageSessionEpoch) {
     previewQueue = previewQueue
         .then(async () => {
+            if (epoch !== storageSessionEpoch) return;
             const original = await getImageBlob(storageKey);
-            if (original) await storeImagePreview(storageKey, original);
+            if (!original || epoch !== storageSessionEpoch) return;
+            await storeImagePreview(storageKey, original, epoch);
         })
         .catch(() => undefined);
 }
 
-async function storeImagePreview(storageKey: string, original: Blob) {
+async function storeImagePreview(storageKey: string, original: Blob, epoch = storageSessionEpoch) {
     const preview = await createImageThumbnail(original).catch(() => undefined);
+    if (epoch !== storageSessionEpoch) return undefined;
     await previewStore.setItem<StoredImagePreview>(storageKey, { version: IMAGE_PREVIEW_VERSION, blob: preview }).catch(() => undefined);
+    if (epoch !== storageSessionEpoch) return undefined;
     return preview ? cacheImagePreview(storageKey, preview) : undefined;
 }
 
 function cacheImagePreview(storageKey: string, preview: Blob) {
+    const previous = previewUrls.get(storageKey);
+    if (previous) URL.revokeObjectURL(previous);
     const url = URL.createObjectURL(preview);
     previewUrls.set(storageKey, url);
     previewRevision += 1;
@@ -216,9 +253,14 @@ async function deleteImagePreview(storageKey: string) {
 }
 
 export async function setImageBlob(storageKey: string, blob: Blob) {
+    const epoch = storageSessionEpoch;
     await store.setItem(storageKey, blob);
+    if (epoch !== storageSessionEpoch) throw new DOMException("Session changed", "AbortError");
     await deleteImagePreview(storageKey);
-    await storeImagePreview(storageKey, blob);
+    await storeImagePreview(storageKey, blob, epoch);
+    if (epoch !== storageSessionEpoch) throw new DOMException("Session changed", "AbortError");
+    const previous = objectUrls.get(storageKey);
+    if (previous) URL.revokeObjectURL(previous);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;

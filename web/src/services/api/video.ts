@@ -140,18 +140,20 @@ function videoPluginResult(result: unknown): VideoGenerationResult {
 
 export async function storeGeneratedVideo(result: VideoGenerationResult, signal?: AbortSignal): Promise<UploadedFile> {
     signal?.throwIfAborted();
-    const stored = await storeVideoLocally(result);
+    const stored = await storeVideoLocally(result, signal);
     signal?.throwIfAborted();
     const serverUrl = await mirrorMedia(stored, result, signal);
     return serverUrl ? { ...stored, serverUrl } : stored;
 }
 
-async function storeVideoLocally(result: VideoGenerationResult): Promise<UploadedFile> {
-    if (result.blob) return uploadMediaFile(result.blob, "video");
+async function storeVideoLocally(result: VideoGenerationResult, signal?: AbortSignal): Promise<UploadedFile> {
+    signal?.throwIfAborted();
+    if (result.blob) return uploadMediaFile(result.blob, "video", { signal });
     if (result.url) {
         try {
-            return await uploadMediaFile(result.url, "video");
-        } catch {
+            return await uploadMediaFile(result.url, "video", { signal });
+        } catch (error) {
+            if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
             return { url: result.url, storageKey: "", bytes: 0, mimeType: result.mimeType || "video/mp4" };
         }
     }

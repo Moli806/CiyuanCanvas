@@ -177,6 +177,21 @@ export function backupAppDataToWebdav(config: WebdavSyncConfig, onProgress?: Pro
                     slot = `slot:${slots.length}`;
                     sources.set(sourceKey, slot);
                     slots.push({ url, storageKey, fallback });
+                } else {
+                    const slotIndex = Number(slot.slice(5));
+                    const existing = slots[slotIndex];
+                    if (existing) {
+                        const existingHasServerPath = serverMedia.test(sitePath(existing.url)) || serverMedia.test(sitePath(existing.fallback));
+                        if (!existingHasServerPath) {
+                            const nextServerCandidate = [url, fallback].find((candidate) => serverMedia.test(sitePath(candidate)));
+                            if (nextServerCandidate) {
+                                if (!existing.url || !serverMedia.test(sitePath(existing.url))) existing.url = nextServerCandidate;
+                                if (!existing.fallback) existing.fallback = nextServerCandidate;
+                            }
+                        }
+                        if (!existing.url && url) existing.url = url;
+                        if (!existing.fallback && fallback) existing.fallback = fallback;
+                    }
                 }
                 return slot;
             },
@@ -273,13 +288,18 @@ export function restoreAppDataFromWebdav(config: WebdavSyncConfig, onProgress?: 
             videoLogs: manifest.data.videoLogs.filter(({ id }) => !savedVideoIds.has(id)),
         };
         const hashes = new Set<string>();
+        const skippedMediaHashes = new Set<string>();
         const safe = projectBackupData(
             pending,
             (url) => {
                 if (presetPaths.has(url)) return url;
                 if (!url.startsWith("media:")) return "";
                 const hash = url.slice(6);
-                if (!digestPattern.test(hash) || !manifest.files[hash]) throw failure("missingMedia");
+                if (!digestPattern.test(hash)) throw failure("invalid");
+                if (!manifest.files[hash]) {
+                    skippedMediaHashes.add(hash);
+                    return "";
+                }
                 hashes.add(hash);
                 return url;
             },
@@ -287,17 +307,29 @@ export function restoreAppDataFromWebdav(config: WebdavSyncConfig, onProgress?: 
         );
         const urls = new Map<string, string>();
         const storedKeys = new Map<string, string>();
+        let processedCount = 0;
         for (const hash of hashes) {
             session.check();
-            onProgress?.({ stage: backupText("media"), current: urls.size + 1, total: hashes.size });
+            processedCount += 1;
+            onProgress?.({ stage: backupText("media"), current: processedCount, total: hashes.size });
             const record = manifest.files[hash];
-            const blob = await downloadWebdavFile(config, `${session.path}/files/${hash}`, session.signal);
-            if (!blob || blob.size !== record.bytes || (await digest(blob)) !== hash) throw failure("missingMedia");
+            const blob = await downloadWebdavFile(config, `${session.path}/files/${hash}`, session.signal).catch((error) => {
+                if (session.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+                return null;
+            });
+            session.check();
+            if (!blob || blob.size !== record.bytes || (await digest(blob)) !== hash) {
+                skippedMediaHashes.add(hash);
+                continue;
+            }
             session.check();
             const typedBlob = blob.slice(0, blob.size, record.mime);
             const url = await uploadCanvasAsset(typedBlob, `restore.${mimeExtensions[record.mime]}`, session.signal, "generated");
             const path = sitePath(url);
-            if (!serverMedia.test(path)) throw failure("missingMedia");
+            if (!serverMedia.test(path)) {
+                skippedMediaHashes.add(hash);
+                continue;
+            }
             session.check();
             const kind = record.mime.split("/")[0];
             const key = `${kind}:wd-${hash}`;
@@ -338,6 +370,6 @@ export function restoreAppDataFromWebdav(config: WebdavSyncConfig, onProgress?: 
             await trackBackupLocalWrite(Promise.resolve(assetState.replaceAssets([...assets.filter(({ id }) => !existingIds.has(id)), ...latestAssets])));
         }
         session.check();
-        return { ...result({ ...data, projects, assets }, urls.size, manifest.missingFiles || 0), imageLogs: importedImages, videoLogs: importedVideos };
+        return { ...result({ ...data, projects, assets }, urls.size, (manifest.missingFiles || 0) + skippedMediaHashes.size), imageLogs: importedImages, videoLogs: importedVideos };
     });
 }

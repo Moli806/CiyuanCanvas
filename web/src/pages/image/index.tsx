@@ -11,12 +11,12 @@ import { PromptOptimizerDialog } from "@/components/prompt-optimizer-dialog";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
+import { imageSizePresets } from "@/lib/media-size";
 import { formatModelUnitPrice, formatRmb, resolveModelPrice, type ModelPriceUnit } from "@/lib/model-pricing";
 import { useWorkbenchModel } from "@/hooks/use-workbench-model";
-import { getCiyuanModel, imageTransport } from "@/services/ciyuan";
+import { CiyuanUnauthorizedError, fetchCanvasImageResult, getCiyuanModel, imageTransport } from "@/services/ciyuan";
 import { stageGeneratedImage } from "@/services/generated-image";
-import { beginImageAttempt, finishImageAttempt } from "@/services/image-attempts";
-import { fetchCanvasImageResult } from "@/services/ciyuan";
+import { beginImageAttempt, finishImageAttempt, getCanvasLocalSessionEpoch } from "@/services/image-attempts";
 import { modelOptionLabel, modelOptionName, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useCiyuanStore } from "@/stores/use-ciyuan-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -74,9 +74,74 @@ type GenerationLogConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "
 type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
 
 const LOG_STORE_KEY = "infinite-canvas:image_generation_logs";
+const CANVAS_OWNER_KEY = "ciyuan-canvas-owner";
 const RESULT_ACTION_BUTTON_CLASS = "min-w-0 px-1.5 [&_.ant-btn-icon]:shrink-0 [&>span:last-child]:min-w-0 [&>span:last-child]:truncate";
 const logStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
 const settlingLogIds = new Set<string>();
+
+type WorkbenchSessionGuard = {
+    signal: AbortSignal;
+    localEpoch: number;
+    isStale: () => boolean;
+    dispose: () => void;
+};
+
+function createWorkbenchSessionGuard(mountSignal: AbortSignal): WorkbenchSessionGuard {
+    const state = useCiyuanStore.getState();
+    const ownerId = state.user?.id;
+    const localEpoch = getCanvasLocalSessionEpoch();
+    const controller = new AbortController();
+    const abort = () => {
+        if (!controller.signal.aborted) {
+            controller.abort(new DOMException("Session changed", "AbortError"));
+        }
+    };
+    if (mountSignal.aborted) abort();
+    else mountSignal.addEventListener("abort", abort, { once: true });
+    const unsubscribe = useCiyuanStore.subscribe((next) => {
+        if (next.user?.id !== ownerId || next.status === "unauthenticated") abort();
+    });
+    const onStorage = (event: StorageEvent) => {
+        if ((!event.key || event.key === CANVAS_OWNER_KEY) && ownerId !== undefined && localStorage.getItem(CANVAS_OWNER_KEY) !== String(ownerId)) {
+            abort();
+        }
+    };
+    if (typeof window !== "undefined") {
+        window.addEventListener("storage", onStorage);
+    }
+    const isStale = () =>
+        controller.signal.aborted ||
+        mountSignal.aborted ||
+        getCanvasLocalSessionEpoch() !== localEpoch ||
+        useCiyuanStore.getState().user?.id !== ownerId ||
+        (ownerId !== undefined && typeof localStorage !== "undefined" && localStorage.getItem(CANVAS_OWNER_KEY) !== null && localStorage.getItem(CANVAS_OWNER_KEY) !== String(ownerId));
+    const dispose = () => {
+        mountSignal.removeEventListener("abort", abort);
+        unsubscribe();
+        if (typeof window !== "undefined") {
+            window.removeEventListener("storage", onStorage);
+        }
+    };
+    return { signal: controller.signal, localEpoch, isStale, dispose };
+}
+
+function abortableDelay(ms: number, signal: AbortSignal) {
+    return new Promise<void>((resolve) => {
+        if (signal.aborted) {
+            resolve();
+            return;
+        }
+        const onAbort = () => {
+            window.clearTimeout(timer);
+            resolve();
+        };
+        const timer = window.setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+}
 
 export default function ImagePage() {
     const { message } = App.useApp();
@@ -84,6 +149,7 @@ export default function ImagePage() {
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const dragDepthRef = useRef(0);
+    const pageController = useRef(new AbortController());
     const config = useConfigStore((state) => state.config);
     const effectiveConfig = useEffectiveConfig();
     const updateConfig = useConfigStore((state) => state.updateConfig);
@@ -127,13 +193,27 @@ export default function ImagePage() {
     const recoveredImages = useCiyuanStore((state) => state.recoveredImages);
     const pricingMap = useCiyuanStore((state) => state.pricing);
     const groupRatios = useCiyuanStore((state) => state.groupRatios);
+    const autoGroups = useCiyuanStore((state) => state.autoGroups);
     const userGroup = useCiyuanStore((state) => state.user?.group);
-    const imagePricingContext: ModelPickerPricingContext = { showTriggerPrice: true };
+    const activeUserId = useCiyuanStore((state) => state.user?.id);
+    const rawPricingSize = (effectiveConfig.size || "").trim();
+    const resolvedPricingSize = imageSizePresets["1k"][rawPricingSize] || rawPricingSize;
+    const pricingQuality = (effectiveConfig.quality || "").trim().toLowerCase();
+    const pricingBackground = (effectiveConfig.background || "").trim().toLowerCase() === "transparent" ? "transparent" : (effectiveConfig.background || "").trim();
+    const imageRequestParams = {
+        ...(resolvedPricingSize ? { size: resolvedPricingSize } : {}),
+        ...(pricingQuality ? { quality: pricingQuality } : {}),
+        ...(pricingBackground ? { background: pricingBackground } : {}),
+        n: generationCount,
+    };
+    const imagePricingContext: ModelPickerPricingContext = { showTriggerPrice: true, params: imageRequestParams };
     const activeModelPrice = resolveModelPrice(pricingMap[modelOptionName(model)], {
         capability: "image",
         count: generationCount,
         userGroup,
         groupRatios,
+        autoGroups,
+        params: imageRequestParams,
         spec: getCiyuanModel(modelOptionName(model)),
     });
     const priceUnitLabels: Record<ModelPriceUnit, string> = {
@@ -156,8 +236,22 @@ export default function ImagePage() {
     }, [running, startedAt]);
 
     useEffect(() => {
-        void refreshLogs(true);
+        const controller = new AbortController();
+        pageController.current = controller;
+        return () => controller.abort();
     }, []);
+
+    useEffect(() => {
+        if (!activeUserId) {
+            setLogs([]);
+            setResults([]);
+            setPreviewLog(null);
+            setRunning(false);
+            return;
+        }
+        void refreshLogs(true);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeUserId]);
 
     const addReferences = async (files?: FileList | null) => {
         if (!supportsEdit) return;
@@ -214,6 +308,7 @@ export default function ImagePage() {
             return;
         }
 
+        const guard = createWorkbenchSessionGuard(pageController.current.signal);
         setElapsedMs(0);
         setRunning(true);
         if (agentTaskId) updateAgentTask(agentTaskId, { status: "running", error: undefined });
@@ -222,37 +317,45 @@ export default function ImagePage() {
         const batchStartedAt = performance.now();
         setStartedAt(batchStartedAt);
 
-        const logId = nanoid();
-        const replayable = imageTransport(modelOptionName(model)) === "openai-image";
-        const attempts = replayable ? await Promise.all(Array.from({ length: generationCount }, () => beginImageAttempt("workbench"))) : [];
-        const requestIds = attempts.map((attempt) => attempt.id);
-        await saveLog(
-            buildLog({
-                id: logId,
-                prompt: text,
-                model,
-                config: { ...snapshot.config, count: String(generationCount) },
-                references: snapshot.references,
-                durationMs: 0,
-                successCount: 0,
-                failCount: 0,
-                status: "pending",
-                images: [],
-                requestIds,
-            }),
-        );
-
-        const tasks = Array.from({ length: generationCount }, (_, index) => runGenerationSlot(index, snapshot, requestIds[index]));
-
-        const result = await Promise.allSettled(tasks);
-        const successImages = result.filter((item): item is PromiseFulfilledResult<GeneratedImage> => item.status === "fulfilled").map((item) => item.value);
-        const successCount = successImages.length;
-        const failCount = generationCount - successCount;
-        const failed = result.find((item): item is PromiseRejectedResult => item.status === "rejected");
-        const error = failed?.reason instanceof Error ? failed.reason.message : failCount ? t("workbench.generationFailed") : undefined;
-        if (agentTaskId) updateAgentTask(agentTaskId, { status: successCount ? "succeeded" : "failed", successCount, failCount, error: successCount ? undefined : error });
-
         try {
+            const logId = nanoid();
+            const replayable = imageTransport(modelOptionName(model)) === "openai-image";
+            const attempts = replayable ? await Promise.all(Array.from({ length: generationCount }, () => beginImageAttempt("workbench"))) : [];
+            if (guard.isStale()) return;
+            const requestIds = attempts.map((attempt) => attempt.id);
+            await saveLog(
+                buildLog({
+                    id: logId,
+                    prompt: text,
+                    model,
+                    config: { ...snapshot.config, count: String(generationCount) },
+                    references: snapshot.references,
+                    durationMs: 0,
+                    successCount: 0,
+                    failCount: 0,
+                    status: "pending",
+                    images: [],
+                    requestIds,
+                }),
+                guard.localEpoch,
+            );
+            if (guard.isStale()) return;
+
+            const tasks = Array.from({ length: generationCount }, (_, index) => runGenerationSlot(index, snapshot, requestIds[index], guard));
+            const result = await Promise.allSettled(tasks);
+            if (guard.isStale()) return;
+
+            const unauthorized = result.some((item) => item.status === "rejected" && item.reason instanceof CiyuanUnauthorizedError);
+            if (unauthorized && guard.isStale()) return;
+
+            const successImages = result.filter((item): item is PromiseFulfilledResult<GeneratedImage> => item.status === "fulfilled").map((item) => item.value);
+            const successCount = successImages.length;
+            const failCount = generationCount - successCount;
+            const failed = result.find((item): item is PromiseRejectedResult => item.status === "rejected");
+            const error = failed?.reason instanceof Error ? failed.reason.message : failCount ? t("workbench.generationFailed") : undefined;
+            if (agentTaskId) updateAgentTask(agentTaskId, { status: successCount ? "succeeded" : "failed", successCount, failCount, error: successCount ? undefined : error });
+
+            if (guard.isStale()) return;
             await saveLog(
                 buildLog({
                     id: logId,
@@ -268,10 +371,16 @@ export default function ImagePage() {
                     requestIds,
                     error,
                 }),
+                guard.localEpoch,
             );
-            successCount ? message.success(t("imageWorkbench.generated")) : message.error(failed?.reason instanceof Error ? failed.reason.message : t("workbench.generationFailed"));
+            if (!guard.isStale()) {
+                successCount ? message.success(t("imageWorkbench.generated")) : message.error(failed?.reason instanceof Error ? failed.reason.message : t("workbench.generationFailed"));
+            }
         } finally {
-            setRunning(false);
+            guard.dispose();
+            if (!pageController.current.signal.aborted) {
+                setRunning(false);
+            }
         }
     };
 
@@ -298,25 +407,38 @@ export default function ImagePage() {
     }, [autoRunToken]);
 
     const downloadImage = (image: GeneratedImage, index: number) => {
-        saveAs(image.dataUrl, `image-${index + 1}.png`);
+        saveAs(image.dataUrl || image.serverUrl || "", `image-${index + 1}.png`);
     };
 
     const addResultToReferences = async (image: GeneratedImage, index: number) => {
-        const stored = await uploadImage(image.dataUrl);
+        const stored = await uploadImage(image.dataUrl || image.serverUrl || "", { signal: pageController.current.signal });
+        if (pageController.current.signal.aborted) return;
         setReferences((value) => [...value, { id: nanoid(), name: `result-${index + 1}.png`, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey }]);
         message.success(t("imageWorkbench.addedReference"));
     };
 
     const saveResultToAssets = async (image: GeneratedImage, index: number) => {
-        const stored = await uploadImage(image.dataUrl);
+        const sourceUrl = image.dataUrl || image.serverUrl || "";
+        const stored = await uploadImage(sourceUrl, { signal: pageController.current.signal });
+        if (pageController.current.signal.aborted) return;
+        const serverUrl = image.serverUrl || stored.serverUrl;
+        const displayUrl = stored.url || serverUrl || sourceUrl;
         addAsset({
             kind: "image",
             title: t("imageWorkbench.resultTitle", { count: index + 1 }),
-            coverUrl: stored.url,
+            coverUrl: serverUrl || displayUrl,
             tags: [],
             source: t("imageWorkbench.source"),
-            data: { dataUrl: stored.url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType },
-            metadata: { source: "image-page", prompt },
+            data: {
+                dataUrl: displayUrl,
+                ...(serverUrl ? { serverUrl } : {}),
+                storageKey: stored.storageKey,
+                width: stored.width || image.width,
+                height: stored.height || image.height,
+                bytes: stored.bytes || image.bytes,
+                mimeType: stored.mimeType || image.mimeType || "image/png",
+            },
+            metadata: { source: "image-page", prompt, ...(serverUrl ? { serverUrl } : {}) },
         });
         message.success(t("common.addedToAssets"));
     };
@@ -354,8 +476,10 @@ export default function ImagePage() {
         setDeleteConfirmOpen(false);
     };
 
-    const saveLog = async (log: GenerationLog) => {
+    const saveLog = async (log: GenerationLog, expectedEpoch = getCanvasLocalSessionEpoch()) => {
+        if (pageController.current.signal.aborted || expectedEpoch !== getCanvasLocalSessionEpoch()) return;
         await logStore.setItem(log.id, serializeLog(log));
+        if (pageController.current.signal.aborted || expectedEpoch !== getCanvasLocalSessionEpoch()) return;
         await refreshLogs();
     };
 
@@ -382,7 +506,9 @@ export default function ImagePage() {
     };
 
     const refreshLogs = async (resolvePending = false) => {
+        const epoch = getCanvasLocalSessionEpoch();
         const stored = await readStoredLogs();
+        if (pageController.current.signal.aborted || epoch !== getCanvasLocalSessionEpoch()) return;
         setLogs(stored);
         // Only the initial load settles interrupted records. Records created in
         // this session are still running (banana included) and must not be
@@ -408,69 +534,87 @@ export default function ImagePage() {
     };
 
     const settlePendingLogInner = async (log: GenerationLog) => {
-        const ids = log.requestIds || [];
-        const fail = async (reason: string) => {
-            if (!(await stillPending(log.id))) return;
-            for (const id of ids) await finishImageAttempt(id);
-            const failed = { ...log, status: "failed" as const, failCount: log.config.count ? Number(log.config.count) : 1, durationMs: Math.max(0, Date.now() - log.createdAt), error: reason };
-            await saveLog(failed);
-            syncPreview(failed);
-        };
-        if (!ids.length) {
-            // Banana runs on the media-task path, which has no image replay row.
-            await fail(t("imageWorkbench.unresumable"));
-            return;
-        }
-        // The middleware writes a "running" row as soon as it accepts the
-        // attempt, so an absent row means the request never reached the server.
-        const replayTimeoutMs = (useCiyuanStore.getState().imageReplayTimeoutSeconds || 1800) * 1000;
-        const hardDeadline = Math.max(Date.now() + 5 * 60_000, log.createdAt + replayTimeoutMs + 2 * 60_000);
-        for (;;) {
-            if (!(await stillPending(log.id))) return;
-            const rows = await Promise.all(ids.map((id) => fetchCanvasImageResult(id).catch(() => null)));
-            const images: GeneratedImage[] = [];
-            for (const row of rows) {
-                if (row?.status !== "completed") continue;
-                for (const asset of row.assets) {
-                    const url = new URL(asset.url, window.location.origin).toString();
-                    try {
-                        const stored = await uploadImage(url);
-                        images.push({ id: nanoid(), dataUrl: url, serverUrl: url, storageKey: stored.storageKey, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType, durationMs: 0 });
-                    } catch {
-                        images.push({ id: nanoid(), dataUrl: url, serverUrl: url, width: 0, height: 0, bytes: 0, mimeType: "image/png", durationMs: 0 });
-                    }
-                }
-            }
-            // A slot is settled when the server reports completed/failed, or when
-            // it never got a row and the short grace period has passed (the request
-            // never reached the server). Missing slots must not keep a batch with
-            // successful images waiting until the 30-minute ceiling.
-            const now = Date.now();
-            const missingPastGrace = now - log.createdAt > 90_000;
-            const stillWaiting = rows.some((row) => (!row ? !missingPastGrace : row.status === "running"));
-            if (!stillWaiting) {
-                if (!(await stillPending(log.id))) return;
+        const guard = createWorkbenchSessionGuard(pageController.current.signal);
+        try {
+            const ids = log.requestIds || [];
+            const fail = async (reason: string) => {
+                if (guard.isStale() || !(await stillPending(log.id)) || guard.isStale()) return;
                 for (const id of ids) await finishImageAttempt(id);
-                const failedRow = rows.find((row) => row?.status === "failed");
-                const allMissing = rows.every((row) => !row);
-                const done = {
-                    ...log,
-                    status: (images.length ? "success" : "failed") as GenerationLog["status"],
-                    images,
-                    successCount: images.length,
-                    failCount: ids.length - images.length,
-                    durationMs: now - log.createdAt,
-                    error: images.length ? undefined : failedRow?.error || (allMissing ? t("imageWorkbench.noServerRecord") : t("workbench.generationFailed")),
-                };
-                await saveLog(done);
-                syncPreview(done);
+                if (guard.isStale()) return;
+                const failed = { ...log, status: "failed" as const, failCount: log.config.count ? Number(log.config.count) : 1, durationMs: Math.max(0, Date.now() - log.createdAt), error: reason };
+                await saveLog(failed, guard.localEpoch);
+                if (!guard.isStale()) syncPreview(failed);
+            };
+            if (!ids.length) {
+                // Banana runs on the media-task path, which has no image replay row.
+                await fail(t("imageWorkbench.unresumable"));
                 return;
             }
-            if (Date.now() > hardDeadline) {
-                await fail(t("imageWorkbench.interrupted"));
-                return;
+            // The middleware writes a "running" row as soon as it accepts the
+            // attempt, so an absent row means the request never reached the server.
+            const replayTimeoutMs = (useCiyuanStore.getState().imageReplayTimeoutSeconds || 1800) * 1000;
+            const hardDeadline = Math.max(Date.now() + 5 * 60_000, log.createdAt + replayTimeoutMs + 2 * 60_000);
+            for (;;) {
+                if (guard.isStale() || !(await stillPending(log.id)) || guard.isStale()) return;
+                const rows = await Promise.all(ids.map((id) => fetchCanvasImageResult(id).catch(() => null)));
+                if (guard.isStale()) return;
+                const now = Date.now();
+                const missingPastGrace = now - log.createdAt > 90_000;
+                const stillWaiting = rows.some((row) => (!row ? !missingPastGrace : row.status === "running"));
+                if (!stillWaiting) {
+                    if (guard.isStale() || !(await stillPending(log.id)) || guard.isStale()) return;
+                    const images: GeneratedImage[] = [];
+                    for (const row of rows) {
+                        if (row?.status !== "completed") continue;
+                        for (const asset of row.assets) {
+                            if (guard.isStale()) return;
+                            const url = new URL(asset.url, window.location.origin).toString();
+                            try {
+                                const stored = await uploadImage(url, { signal: guard.signal });
+                                if (guard.isStale()) return;
+                                images.push({
+                                    id: nanoid(),
+                                    dataUrl: stored.url || url,
+                                    serverUrl: url,
+                                    storageKey: stored.storageKey,
+                                    width: stored.width,
+                                    height: stored.height,
+                                    bytes: stored.bytes,
+                                    mimeType: stored.mimeType,
+                                    durationMs: 0,
+                                });
+                            } catch (error) {
+                                if (guard.isStale() || (error instanceof DOMException && error.name === "AbortError")) return;
+                                images.push({ id: nanoid(), dataUrl: url, serverUrl: url, width: 0, height: 0, bytes: 0, mimeType: "image/png", durationMs: 0 });
+                            }
+                        }
+                    }
+                    if (guard.isStale() || !(await stillPending(log.id)) || guard.isStale()) return;
+                    for (const id of ids) await finishImageAttempt(id);
+                    if (guard.isStale()) return;
+                    const failedRow = rows.find((row) => row?.status === "failed");
+                    const allMissing = rows.every((row) => !row);
+                    const done = {
+                        ...log,
+                        status: (images.length ? "success" : "failed") as GenerationLog["status"],
+                        images,
+                        successCount: images.length,
+                        failCount: ids.length - images.length,
+                        durationMs: now - log.createdAt,
+                        error: images.length ? undefined : failedRow?.error || (allMissing ? t("imageWorkbench.noServerRecord") : t("workbench.generationFailed")),
+                    };
+                    await saveLog(done, guard.localEpoch);
+                    if (!guard.isStale()) syncPreview(done);
+                    return;
+                }
+                if (Date.now() > hardDeadline) {
+                    await fail(t("imageWorkbench.interrupted"));
+                    return;
+                }
+                await abortableDelay(10_000, guard.signal);
             }
-            await new Promise((resolve) => setTimeout(resolve, 10_000));
+        } finally {
+            guard.dispose();
         }
     };
 
@@ -479,7 +623,7 @@ export default function ImagePage() {
         setLogsOpen(false);
         setPrompt(log.prompt);
         setReferences(log.references || []);
-        if (log.config.imageModel || log.model) updateConfig("imageModel", log.config.imageModel || log.model);
+        if (log.config.imageModel || log.model) selectModel(log.config.imageModel || log.model);
         if (log.config.quality) updateConfig("quality", log.config.quality);
         if (log.config.size) updateConfig("size", log.config.size);
         if (log.config.count) updateConfig("count", log.config.count);
@@ -508,18 +652,37 @@ export default function ImagePage() {
         return { text, config: { ...effectiveConfig, model, count: "1" }, references: [...references] };
     };
 
-    const runGenerationSlot = async (index: number, snapshot: { text: string; config: AiConfig; references: ReferenceImage[] }, requestId?: string) => {
+    const runGenerationSlot = async (index: number, snapshot: { text: string; config: AiConfig; references: ReferenceImage[] }, requestId: string | undefined, guard: WorkbenchSessionGuard) => {
         const itemStartedAt = performance.now();
         try {
-            const result = snapshot.references.length ? await requestEdit(snapshot.config, snapshot.text, snapshot.references, { requestId }) : await requestGeneration(snapshot.config, snapshot.text, { requestId });
+            const result = snapshot.references.length
+                ? await requestEdit(snapshot.config, snapshot.text, snapshot.references, { requestId, signal: guard.signal })
+                : await requestGeneration(snapshot.config, snapshot.text, { requestId, signal: guard.signal });
+            if (guard.isStale()) throw new DOMException("Session changed", "AbortError");
             const image = result[0];
             if (!image) throw new Error(t("imageWorkbench.missingResult"));
-            const stored = await stageGeneratedImage(image);
-            const nextImage: GeneratedImage = { id: image.id, dataUrl: image.serverUrl || stored.url, ...(stored.storageKey ? { storageKey: stored.storageKey } : {}), durationMs: performance.now() - itemStartedAt, width: stored.width, height: stored.height, bytes: stored.bytes, mimeType: stored.mimeType };
-            setResults((value) => updateResultAt(value, index, { status: "success", image: nextImage }));
+            const stored = await stageGeneratedImage(image, { signal: guard.signal });
+            if (guard.isStale()) throw new DOMException("Session changed", "AbortError");
+            const serverUrl = stored.serverUrl || image.serverUrl;
+            const nextImage: GeneratedImage = {
+                id: image.id,
+                dataUrl: stored.url || serverUrl || image.dataUrl,
+                ...(serverUrl ? { serverUrl } : {}),
+                ...(stored.storageKey ? { storageKey: stored.storageKey } : {}),
+                durationMs: performance.now() - itemStartedAt,
+                width: stored.width,
+                height: stored.height,
+                bytes: stored.bytes,
+                mimeType: stored.mimeType,
+            };
+            if (!guard.isStale()) {
+                setResults((value) => updateResultAt(value, index, { status: "success", image: nextImage }));
+            }
             return nextImage;
         } catch (error) {
-            setResults((value) => updateResultAt(value, index, { status: "failed", error: error instanceof Error ? error.message : t("workbench.generationFailed") }));
+            if (!guard.isStale()) {
+                setResults((value) => updateResultAt(value, index, { status: "failed", error: error instanceof Error ? error.message : t("workbench.generationFailed") }));
+            }
             throw error;
         }
     };
@@ -527,33 +690,19 @@ export default function ImagePage() {
     const retryResult = async (index: number) => {
         const snapshot = buildRequestSnapshot();
         if (!snapshot) return;
+        const guard = createWorkbenchSessionGuard(pageController.current.signal);
         setPreviewLog(null);
         setResults((value) => updateResultAt(value, index, { status: "pending", error: undefined, image: undefined }));
         const retryStartedAt = performance.now();
-        // A retry is a paid attempt of its own: persist the pending record and
-        // its request id before the request leaves, exactly like 开始生成, so a
-        // refresh during the retry keeps the progress visible.
-        const logId = nanoid();
-        const replayable = imageTransport(modelOptionName(model)) === "openai-image";
-        const attempt = replayable ? await beginImageAttempt("workbench") : null;
-        const requestIds = attempt ? [attempt.id] : [];
-        await saveLog(
-            buildLog({
-                id: logId,
-                prompt: snapshot.text,
-                model,
-                config: { ...snapshot.config, count: "1" },
-                references: snapshot.references,
-                durationMs: 0,
-                successCount: 0,
-                failCount: 0,
-                status: "pending",
-                images: [],
-                requestIds,
-            }),
-        );
         try {
-            const image = await runGenerationSlot(index, snapshot, attempt?.id);
+            // A retry is a paid attempt of its own: persist the pending record and
+            // its request id before the request leaves, exactly like 开始生成, so a
+            // refresh during the retry keeps the progress visible.
+            const logId = nanoid();
+            const replayable = imageTransport(modelOptionName(model)) === "openai-image";
+            const attempt = replayable ? await beginImageAttempt("workbench") : null;
+            if (guard.isStale()) return;
+            const requestIds = attempt ? [attempt.id] : [];
             await saveLog(
                 buildLog({
                     id: logId,
@@ -561,32 +710,58 @@ export default function ImagePage() {
                     model,
                     config: { ...snapshot.config, count: "1" },
                     references: snapshot.references,
-                    durationMs: performance.now() - retryStartedAt,
-                    successCount: 1,
-                    failCount: 0,
-                    status: "success",
-                    images: [image],
-                    requestIds,
-                }),
-            );
-            message.success(t("workbench.retrySuccess"));
-        } catch (error) {
-            await saveLog(
-                buildLog({
-                    id: logId,
-                    prompt: snapshot.text,
-                    model,
-                    config: { ...snapshot.config, count: "1" },
-                    references: snapshot.references,
-                    durationMs: performance.now() - retryStartedAt,
+                    durationMs: 0,
                     successCount: 0,
-                    failCount: 1,
-                    status: "failed",
+                    failCount: 0,
+                    status: "pending",
                     images: [],
                     requestIds,
-                    error: error instanceof Error ? error.message : t("workbench.generationFailed"),
                 }),
+                guard.localEpoch,
             );
+            if (guard.isStale()) return;
+            try {
+                const image = await runGenerationSlot(index, snapshot, attempt?.id, guard);
+                if (guard.isStale()) return;
+                await saveLog(
+                    buildLog({
+                        id: logId,
+                        prompt: snapshot.text,
+                        model,
+                        config: { ...snapshot.config, count: "1" },
+                        references: snapshot.references,
+                        durationMs: performance.now() - retryStartedAt,
+                        successCount: 1,
+                        failCount: 0,
+                        status: "success",
+                        images: [image],
+                        requestIds,
+                    }),
+                    guard.localEpoch,
+                );
+                if (!guard.isStale()) message.success(t("workbench.retrySuccess"));
+            } catch (error) {
+                if (guard.isStale() || (error instanceof DOMException && error.name === "AbortError")) return;
+                await saveLog(
+                    buildLog({
+                        id: logId,
+                        prompt: snapshot.text,
+                        model,
+                        config: { ...snapshot.config, count: "1" },
+                        references: snapshot.references,
+                        durationMs: performance.now() - retryStartedAt,
+                        successCount: 0,
+                        failCount: 1,
+                        status: "failed",
+                        images: [],
+                        requestIds,
+                        error: error instanceof Error ? error.message : t("workbench.generationFailed"),
+                    }),
+                    guard.localEpoch,
+                );
+            }
+        } finally {
+            guard.dispose();
         }
     };
 
@@ -1038,7 +1213,12 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
     const images = await Promise.all(
         (log.images || []).map(async (item) => {
             void ensureImagePreview(item.storageKey);
-            return { ...item, dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl) };
+            const fallbackUrl = item.serverUrl || item.dataUrl || "";
+            return {
+                ...item,
+                ...(item.serverUrl ? { serverUrl: item.serverUrl } : {}),
+                dataUrl: await resolveImageUrl(item.storageKey, fallbackUrl),
+            };
         }),
     );
     const config = normalizeLogConfig(log);
@@ -1068,7 +1248,11 @@ function serializeLog(log: GenerationLog): GenerationLog {
     return {
         ...log,
         references: log.references.map((item) => ({ ...item, dataUrl: item.storageKey ? "" : item.dataUrl })),
-        images: log.images.map((image) => ({ ...image, dataUrl: image.storageKey ? "" : image.dataUrl })),
+        images: log.images.map((image) => ({
+            ...image,
+            dataUrl: image.storageKey ? "" : image.dataUrl,
+            ...(image.serverUrl ? { serverUrl: image.serverUrl } : {}),
+        })),
     };
 }
 

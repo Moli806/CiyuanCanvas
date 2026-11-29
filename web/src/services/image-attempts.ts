@@ -105,9 +105,19 @@ export async function mirrorGeneratedMedia(blob: Blob, name: string): Promise<st
     }
 }
 
+export function getCanvasLocalSessionEpoch() {
+    return recoveryVersion;
+}
+
 /** Logout must not leak one account's canvas data to the next login. */
 export async function clearCanvasLocalData(): Promise<void> {
     recoveryVersion += 1;
+    const [imageStorageMod, fileStorageMod] = await Promise.all([
+        import("@/services/image-storage").catch(() => null),
+        import("@/services/file-storage").catch(() => null),
+    ]);
+    imageStorageMod?.resetImageStorageSession?.();
+    fileStorageMod?.resetMediaStorageSession?.();
     await Promise.allSettled([...backupLocalWrites]);
     const { useCanvasStore, cancelPendingCanvasPersist } = await import("@/stores/canvas/use-canvas-store");
     const { useAssetStore } = await import("@/stores/use-asset-store");
@@ -129,6 +139,8 @@ export async function clearCanvasLocalData(): Promise<void> {
     localStorage.removeItem(assetKey);
     const stores = ["image_generation_logs", "video_generation_logs", "image_files", "image_previews", "media_files"];
     await Promise.all([attemptStore.clear(), localForageStorage.removeItem(canvasKey), localForageStorage.removeItem(assetKey), ...stores.map((storeName) => localforage.createInstance({ name: "infinite-canvas", storeName }).clear())]);
+    imageStorageMod?.resetImageStorageSession?.();
+    fileStorageMod?.resetMediaStorageSession?.();
 }
 
 function delay(ms: number) {

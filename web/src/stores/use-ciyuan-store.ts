@@ -27,6 +27,8 @@ type CiyuanState = {
     models: CiyuanModel[];
     pricing: Record<string, CiyuanPricingEntry>;
     groupRatios: Record<string, number>;
+    autoGroups: string[];
+    pricingUserGroup: string;
     pricingLoadedAt: number;
     pricingLoading: boolean;
     quotaPerUnit: number;
@@ -44,6 +46,8 @@ type CiyuanState = {
 
 let refreshPromise: Promise<void> | null = null;
 let pricingPromise: Promise<void> | null = null;
+let pricingRequestGroup: string | undefined = undefined;
+let pricingRequestSeq = 0;
 let sessionVersion = 0;
 const canvasOwnerKey = "ciyuan-canvas-owner";
 
@@ -123,6 +127,8 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
     models: [],
     pricing: {},
     groupRatios: {},
+    autoGroups: [],
+    pricingUserGroup: "",
     pricingLoadedAt: 0,
     pricingLoading: false,
     quotaPerUnit: 500000,
@@ -141,7 +147,10 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
                 if (version !== sessionVersion) return;
                 const owner = String(data.user.id);
                 if (localStorage.getItem(canvasOwnerKey) !== owner || (get().user && get().user?.id !== data.user.id)) {
-                    set({ status: "loading", user: null, pricing: {}, groupRatios: {}, pricingLoadedAt: 0, pricingLoading: false, storage: null, recoveredImages: 0 });
+                    pricingPromise = null;
+                    pricingRequestGroup = undefined;
+                    pricingRequestSeq += 1;
+                    set({ status: "loading", user: null, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, storage: null, recoveredImages: 0 });
                     resetCanvasSyncState();
                     resetCiyuanSession();
                     const { clearCanvasLocalData } = await import("@/services/image-attempts");
@@ -164,10 +173,13 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
             } catch (error) {
                 if (version !== sessionVersion) return;
                 if (error instanceof CiyuanUnauthorizedError) {
+                    pricingPromise = null;
+                    pricingRequestGroup = undefined;
+                    pricingRequestSeq += 1;
                     resetCanvasSyncState();
                     resetCiyuanSession();
                     clearConfigToken();
-                    set({ status: "unauthenticated", user: null, models: [], pricing: {}, groupRatios: {}, pricingLoadedAt: 0, pricingLoading: false, error: "" });
+                    set({ status: "unauthenticated", user: null, models: [], pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, error: "" });
                     return;
                 }
                 if (silent && get().status === "ready") return;
@@ -181,27 +193,36 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
     },
 
     refreshPricing: (force = false) => {
-        if (pricingPromise) return pricingPromise;
+        const currentGroup = get().user?.group ?? "";
+        if (pricingPromise && pricingRequestGroup === currentGroup) return pricingPromise;
         const loadedAt = get().pricingLoadedAt;
+        const groupChanged = loadedAt > 0 && get().pricingUserGroup !== currentGroup;
         const minInterval = force ? 2_000 : 30_000;
-        if (loadedAt > 0 && Date.now() - loadedAt < minInterval) return Promise.resolve();
+        if (!groupChanged && loadedAt > 0 && Date.now() - loadedAt < minInterval) return Promise.resolve();
         const version = sessionVersion;
+        const seq = ++pricingRequestSeq;
+        pricingRequestGroup = currentGroup;
         const userId = get().user?.id;
         set({ pricingLoading: true });
         const promise = (async () => {
             try {
                 const snapshot = await fetchCiyuanPricing();
-                if (version !== sessionVersion || (userId !== undefined && userId !== get().user?.id)) return;
+                if (version !== sessionVersion || seq !== pricingRequestSeq || (userId !== undefined && userId !== get().user?.id)) return;
                 set({
                     pricing: snapshot.models,
                     groupRatios: snapshot.groupRatios,
+                    autoGroups: Array.isArray(snapshot.autoGroups) ? snapshot.autoGroups : [],
+                    pricingUserGroup: currentGroup,
                     pricingLoadedAt: Date.now(),
                 });
             } catch {
                 // Pricing display is advisory; never disrupt active editing or generation on transient failures.
             } finally {
-                if (version === sessionVersion) pricingPromise = null;
-                if (version === sessionVersion) set({ pricingLoading: false });
+                if (version === sessionVersion && seq === pricingRequestSeq) {
+                    pricingPromise = null;
+                    pricingRequestGroup = undefined;
+                    set({ pricingLoading: false });
+                }
             }
         })();
         pricingPromise = promise;
@@ -221,10 +242,12 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
 
     logout: async () => {
         sessionVersion += 1;
+        pricingRequestSeq += 1;
         refreshPromise = null;
         pricingPromise = null;
+        pricingRequestGroup = undefined;
         resetCanvasSyncState();
-        set({ status: "loading", user: null, models: [], pricing: {}, groupRatios: {}, pricingLoadedAt: 0, pricingLoading: false, storage: null });
+        set({ status: "loading", user: null, models: [], pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, storage: null });
         const logout = logoutCiyuan();
         try {
             const { clearCanvasLocalData } = await import("@/services/image-attempts");
@@ -233,7 +256,7 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
         } finally {
             await logout;
             clearConfigToken();
-            set({ status: "unauthenticated", user: null, models: [], pricing: {}, groupRatios: {}, pricingLoadedAt: 0, pricingLoading: false, error: "", storage: null, imageReplayTimeoutSeconds: 1800, recoveredImages: 0 });
+            set({ status: "unauthenticated", user: null, models: [], pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, error: "", storage: null, imageReplayTimeoutSeconds: 1800, recoveredImages: 0 });
         }
     },
 }));

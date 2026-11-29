@@ -9,16 +9,17 @@ import { useTranslation } from "react-i18next";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { ModelPicker, type ModelPickerPricingContext } from "@/components/model-picker";
 import { PromptOptimizerDialog } from "@/components/prompt-optimizer-dialog";
-import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoModeLabel, videoSizeLabel } from "@/components/video-settings-panel";
+import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoModeLabel, videoResolutionLabel, videoSizeLabel } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { clampVideoSeconds } from "@/lib/media-size";
 import { formatModelUnitPrice, formatMultiplier, formatRmb, resolveModelPrice, type ModelPriceUnit } from "@/lib/model-pricing";
 import { useWorkbenchModel } from "@/hooks/use-workbench-model";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { deleteStoredMedia, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
+import { getCanvasLocalSessionEpoch } from "@/services/image-attempts";
 import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask, type VideoGenerationTask } from "@/services/api/video";
-import { getCiyuanModel, usesSourceVideoDuration, type CiyuanVideoSpec } from "@/services/ciyuan";
+import { CiyuanUnauthorizedError, getCiyuanModel, usesSourceVideoDuration, type CiyuanVideoSpec } from "@/services/ciyuan";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useCiyuanStore } from "@/stores/use-ciyuan-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
@@ -31,6 +32,7 @@ import i18n from "@/i18n";
 type GeneratedVideo = {
     id: string;
     url: string;
+    serverUrl?: string;
     storageKey: string;
     durationMs: number;
     width: number;
@@ -74,7 +76,54 @@ type GenerationLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vqu
 type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
 
 const LOG_STORE_KEY = "infinite-canvas:video_generation_logs";
+const CANVAS_OWNER_KEY = "ciyuan-canvas-owner";
 const logStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
+
+type VideoSessionGuard = {
+    signal: AbortSignal;
+    localEpoch: number;
+    isStale: () => boolean;
+    dispose: () => void;
+};
+
+function createVideoSessionGuard(mountSignal: AbortSignal): VideoSessionGuard {
+    const state = useCiyuanStore.getState();
+    const ownerId = state.user?.id;
+    const localEpoch = getCanvasLocalSessionEpoch();
+    const controller = new AbortController();
+    const abort = () => {
+        if (!controller.signal.aborted) {
+            controller.abort(new DOMException("Session changed", "AbortError"));
+        }
+    };
+    if (mountSignal.aborted) abort();
+    else mountSignal.addEventListener("abort", abort, { once: true });
+    const unsubscribe = useCiyuanStore.subscribe((next) => {
+        if (next.user?.id !== ownerId || next.status === "unauthenticated") abort();
+    });
+    const onStorage = (event: StorageEvent) => {
+        if ((!event.key || event.key === CANVAS_OWNER_KEY) && ownerId !== undefined && localStorage.getItem(CANVAS_OWNER_KEY) !== String(ownerId)) {
+            abort();
+        }
+    };
+    if (typeof window !== "undefined") {
+        window.addEventListener("storage", onStorage);
+    }
+    const isStale = () =>
+        controller.signal.aborted ||
+        mountSignal.aborted ||
+        getCanvasLocalSessionEpoch() !== localEpoch ||
+        useCiyuanStore.getState().user?.id !== ownerId ||
+        (ownerId !== undefined && typeof localStorage !== "undefined" && localStorage.getItem(CANVAS_OWNER_KEY) !== null && localStorage.getItem(CANVAS_OWNER_KEY) !== String(ownerId));
+    const dispose = () => {
+        mountSignal.removeEventListener("abort", abort);
+        unsubscribe();
+        if (typeof window !== "undefined") {
+            window.removeEventListener("storage", onStorage);
+        }
+    };
+    return { signal: controller.signal, localEpoch, isStale, dispose };
+}
 
 const VIDEO_REFERENCE_MAX_BYTES = 50 << 20;
 const AUDIO_REFERENCE_MAX_BYTES = 20 << 20;
@@ -143,32 +192,39 @@ export default function VideoPage() {
             setAudioReferences([]);
         }
     });
-    const spec = getCiyuanModel(modelOptionName(model))?.video;
+    const activeModelName = modelOptionName(model);
+    const spec = getCiyuanModel(activeModelName)?.video;
     const framesMode = Boolean(spec?.frames && effectiveConfig.videoMode === "frames");
     const hasReferenceVideo = !framesMode && videoReferences.length > 0;
     const activeResolution = normalizeResolution(effectiveConfig.vquality) || spec?.default_resolution || "";
     const pricingMap = useCiyuanStore((state) => state.pricing);
     const groupRatios = useCiyuanStore((state) => state.groupRatios);
+    const autoGroups = useCiyuanStore((state) => state.autoGroups);
     const userGroup = useCiyuanStore((state) => state.user?.group);
-    const sourceDurationSeconds = usesSourceVideoDuration(spec) && videoReferences[0]?.durationMs ? Number((videoReferences[0].durationMs / 1000).toFixed(2)) : undefined;
+    const activeUserId = useCiyuanStore((state) => state.user?.id);
+    const sourceDurationSeconds =
+        spec && usesSourceVideoDuration(spec) && videoReferences[0]?.durationMs
+            ? Math.min(spec.max_seconds, Math.max(Math.max(1, Math.round(spec.min_seconds)), Math.round(videoReferences[0].durationMs / 1000)))
+            : undefined;
     const billedSeconds = usesSourceVideoDuration(spec)
         ? sourceDurationSeconds
         : spec?.prompt_only
           ? undefined
-          : Number(normalizeVideoSeconds(effectiveConfig.videoSeconds, spec)) || undefined;
+          : Number(normalizeVideoSeconds(effectiveConfig.videoSeconds, spec, activeModelName, effectiveConfig.videoMode)) || undefined;
     const videoPricingContext: ModelPickerPricingContext = {
         hasReferenceVideo,
         resolution: activeResolution,
         showTriggerPrice: true,
     };
-    const activeModelPrice = resolveModelPrice(pricingMap[modelOptionName(model)], {
+    const activeModelPrice = resolveModelPrice(pricingMap[activeModelName], {
         capability: "video",
         hasReferenceVideo,
         resolution: activeResolution,
         seconds: billedSeconds,
         userGroup,
         groupRatios,
-        spec: getCiyuanModel(modelOptionName(model)),
+        autoGroups,
+        spec: getCiyuanModel(activeModelName),
     });
     const priceUnitLabels: Record<ModelPriceUnit, string> = {
         second: t("workbench.priceUnitSecond"),
@@ -197,9 +253,21 @@ export default function VideoPage() {
     useEffect(() => {
         const controller = new AbortController();
         pageController.current = controller;
-        void refreshLogs();
         return () => controller.abort();
     }, []);
+
+    useEffect(() => {
+        if (!activeUserId) {
+            activeLogIdsRef.current.clear();
+            setLogs([]);
+            setResults([]);
+            setPreviewLog(null);
+            setRunning(false);
+            return;
+        }
+        void refreshLogs();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeUserId]);
 
     useEffect(() => {
         const onVisible = () => {
@@ -282,7 +350,7 @@ export default function VideoPage() {
             }),
         );
         if (spec && usesSourceVideoDuration(spec) && nextReferences[0]?.durationMs) {
-            const sourceSeconds = Math.min(spec.max_seconds, Math.max(spec.min_seconds, Math.round((nextReferences[0].durationMs / 1000) * 100) / 100));
+            const sourceSeconds = Math.min(spec.max_seconds, Math.max(Math.max(1, Math.round(spec.min_seconds)), Math.round(nextReferences[0].durationMs / 1000)));
             updateConfig("videoSeconds", String(sourceSeconds));
         }
         setVideoReferences((value) => [...value, ...nextReferences]);
@@ -366,27 +434,23 @@ export default function VideoPage() {
         setResults([{ id: nanoid(), status: "pending" }]);
         const batchStartedAt = performance.now();
         setStartedAt(batchStartedAt);
-        const owner = useCiyuanStore.getState().user?.id;
-        const submission = new AbortController();
-        const unsubscribe = useCiyuanStore.subscribe((state) => {
-            if (state.user?.id !== owner) submission.abort();
-        });
+        const guard = createVideoSessionGuard(pageController.current.signal);
         try {
-            const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references, { videos: snapshot.videos, audios: snapshot.audios, signal: submission.signal });
-            if (submission.signal.aborted) return;
+            const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references, { videos: snapshot.videos, audios: snapshot.audios, signal: guard.signal });
+            if (guard.isStale()) return;
             const log = buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, videoReferences: snapshot.videos, audioReferences: snapshot.audios, durationMs: 0, status: "pending", task });
-            await saveLog(log, false).catch(() => message.warning(t("videoWorkbench.logWriteFailed")));
-            if (!signal.aborted) void pollGenerationLog(log, snapshot.config, agentTaskId);
+            await saveLog(log, false, guard.localEpoch).catch(() => message.warning(t("videoWorkbench.logWriteFailed")));
+            if (!guard.isStale()) void pollGenerationLog(log, snapshot.config, agentTaskId);
         } catch (error) {
-            if (signal.aborted || submission.signal.aborted) return;
+            if (guard.isStale() || error instanceof CiyuanUnauthorizedError || (error instanceof DOMException && error.name === "AbortError")) return;
             const errorMessage = error instanceof Error ? error.message : t("workbench.generationFailed");
             setResults([{ id: nanoid(), status: "failed", error: errorMessage }]);
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
-            await saveLog(buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, videoReferences: snapshot.videos, audioReferences: snapshot.audios, durationMs: performance.now() - batchStartedAt, status: "failed", error: errorMessage }));
+            await saveLog(buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, videoReferences: snapshot.videos, audioReferences: snapshot.audios, durationMs: performance.now() - batchStartedAt, status: "failed", error: errorMessage }), true, guard.localEpoch);
             message.error(errorMessage);
             setRunning(false);
         } finally {
-            unsubscribe();
+            guard.dispose();
         }
     };
 
@@ -432,23 +496,36 @@ export default function VideoPage() {
             return null;
         }
         const config = buildVideoConfig(effectiveConfig, model);
-        if (usesSourceVideoDuration(spec) && videoReferences[0]?.durationMs) config.videoSeconds = String(videoReferences[0].durationMs / 1000);
+        if (usesSourceVideoDuration(spec) && videoReferences[0]?.durationMs) {
+            const sourceSeconds = Math.min(spec.max_seconds, Math.max(Math.max(1, Math.round(spec.min_seconds)), Math.round(videoReferences[0].durationMs / 1000)));
+            config.videoSeconds = String(sourceSeconds);
+        }
         return { text, config, references: [...references], videos: [...videoReferences], audios: [...audioReferences] };
     };
 
     const downloadVideo = (video: GeneratedVideo) => {
-        saveAs(video.url, "video.mp4");
+        saveAs(video.url || video.serverUrl || "", "video.mp4");
     };
 
     const saveResultToAssets = (video: GeneratedVideo) => {
+        const serverUrl = video.serverUrl;
+        const displayUrl = video.url || serverUrl || "";
         addAsset({
             kind: "video",
             title: t("videoWorkbench.resultTitle"),
             coverUrl: "",
             tags: [],
             source: t("videoWorkbench.source"),
-            data: { url: video.url, storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType },
-            metadata: { source: "video-page", prompt },
+            data: {
+                url: displayUrl,
+                ...(serverUrl ? { serverUrl } : {}),
+                storageKey: video.storageKey,
+                width: video.width,
+                height: video.height,
+                bytes: video.bytes,
+                mimeType: video.mimeType,
+            },
+            metadata: { source: "video-page", prompt, ...(serverUrl ? { serverUrl } : {}) },
         });
         message.success(t("common.addedToAssets"));
     };
@@ -489,15 +566,18 @@ export default function VideoPage() {
         setDeleteConfirmOpen(false);
     };
 
-    const saveLog = async (log: GenerationLog, resumePending = true) => {
+    const saveLog = async (log: GenerationLog, resumePending = true, expectedEpoch = getCanvasLocalSessionEpoch()) => {
+        if (pageController.current.signal.aborted || expectedEpoch !== getCanvasLocalSessionEpoch()) return;
         await logStore.setItem(log.id, serializeLog(log));
+        if (pageController.current.signal.aborted || expectedEpoch !== getCanvasLocalSessionEpoch()) return;
         await refreshLogs(resumePending);
     };
 
     const refreshLogs = async (resumePending = true) => {
         const { signal } = pageController.current;
+        const epoch = getCanvasLocalSessionEpoch();
         const nextLogs = await readStoredLogs();
-        if (signal.aborted) return [];
+        if (signal.aborted || epoch !== getCanvasLocalSessionEpoch()) return [];
         setLogs(nextLogs);
         if (resumePending) resumePendingLogs(nextLogs);
         return nextLogs;
@@ -511,37 +591,49 @@ export default function VideoPage() {
 
     const pollGenerationLog = async (log: GenerationLog, configOverride?: AiConfig, agentTaskId?: string) => {
         if (!log.task || activeLogIdsRef.current.has(log.id)) return;
-        const { signal } = pageController.current;
+        const guard = createVideoSessionGuard(pageController.current.signal);
         activeLogIdsRef.current.add(log.id);
         setRunning(true);
         setStartedAt((value) => value || performance.now());
         setResults([{ id: log.id, status: "pending" }]);
         const taskConfig = buildVideoConfig({ ...effectiveConfig, ...log.config }, log.task.model || log.model);
         try {
-            const result = await waitForVideoGenerationTask(configOverride || taskConfig, log.task, { signal });
-            const stored = await storeGeneratedVideo(result, signal);
-            if (signal.aborted) return;
+            const result = await waitForVideoGenerationTask(configOverride || taskConfig, log.task, { signal: guard.signal });
+            if (guard.isStale()) return;
+            const stored = await storeGeneratedVideo(result, guard.signal);
+            if (guard.isStale()) return;
             const nextVideo: GeneratedVideo = {
-                id: nanoid(), url: stored.url, storageKey: stored.storageKey,
-                durationMs: Date.now() - log.createdAt, width: stored.width || 1280, height: stored.height || 720,
-                bytes: stored.bytes, mimeType: stored.mimeType,
+                id: nanoid(),
+                url: stored.url || stored.serverUrl || "",
+                ...(stored.serverUrl ? { serverUrl: stored.serverUrl } : {}),
+                storageKey: stored.storageKey,
+                durationMs: Date.now() - log.createdAt,
+                width: stored.width || 1280,
+                height: stored.height || 720,
+                bytes: stored.bytes,
+                mimeType: stored.mimeType,
             };
             setResults([{ id: nextVideo.id, status: "success", video: nextVideo }]);
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "succeeded", successCount: 1, failCount: 0, error: undefined });
-            await saveLog({ ...log, status: "success", durationMs: nextVideo.durationMs, video: nextVideo, error: undefined }, false).catch(() => message.warning(t("videoWorkbench.logWriteFailed")));
-            message.success(t("videoWorkbench.generated"));
+            await saveLog({ ...log, status: "success", durationMs: nextVideo.durationMs, video: nextVideo, error: undefined }, false, guard.localEpoch).catch(() => message.warning(t("videoWorkbench.logWriteFailed")));
+            if (!guard.isStale()) message.success(t("videoWorkbench.generated"));
         } catch (error) {
-            if (signal.aborted) return;
+            if (guard.isStale() || (error instanceof DOMException && error.name === "AbortError")) return;
+            if (error instanceof CiyuanUnauthorizedError) {
+                void useCiyuanStore.getState().refresh(true);
+                return;
+            }
             const errorMessage = error instanceof Error ? error.message : t("workbench.generationFailed");
             const terminalFailure = isVideoTaskFailed(error);
             const next: GenerationLog = { ...log, status: terminalFailure ? "failed" : "interrupted", terminalFailure, durationMs: Date.now() - log.createdAt, error: errorMessage };
             setResults([{ id: log.id, status: next.status, error: errorMessage, resumeLog: terminalFailure ? undefined : next }]);
             if (agentTaskId && terminalFailure) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
-            await saveLog(next, false).catch(() => message.warning(t("videoWorkbench.logWriteFailed")));
-            if (terminalFailure) message.error(errorMessage);
+            await saveLog(next, false, guard.localEpoch).catch(() => message.warning(t("videoWorkbench.logWriteFailed")));
+            if (terminalFailure && !guard.isStale()) message.error(errorMessage);
         } finally {
+            guard.dispose();
             activeLogIdsRef.current.delete(log.id);
-            if (!activeLogIdsRef.current.size) {
+            if (!activeLogIdsRef.current.size && !pageController.current.signal.aborted) {
                 setRunning(false);
                 setStartedAt(0);
             }
@@ -555,7 +647,7 @@ export default function VideoPage() {
         setReferences(log.references || []);
         setVideoReferences(log.videoReferences || []);
         setAudioReferences(log.audioReferences || []);
-        if (log.config.videoModel || log.model) updateConfig("videoModel", log.config.videoModel || log.model);
+        if (log.config.videoModel || log.model) selectModel(log.config.videoModel || log.model);
         if (log.config.size) updateConfig("size", log.config.size);
         if (log.config.vquality) updateConfig("vquality", log.config.vquality);
         if (log.config.videoSeconds) updateConfig("videoSeconds", log.config.videoSeconds);
@@ -724,7 +816,9 @@ export default function VideoPage() {
                                     <span className="tabular-nums opacity-90">
                                         {activeModelPrice.unit === "second"
                                             ? billedSeconds
-                                                ? t("workbench.priceBreakdownSeconds", { unit: formatModelUnitPrice(activeModelPrice, priceUnitLabels), seconds: billedSeconds })
+                                                ? activeModelPrice.hasBaseFee || (activeModelPrice.totalPrice !== undefined && Math.abs(activeModelPrice.unitPrice * billedSeconds - activeModelPrice.totalPrice) > 1e-4)
+                                                    ? t("workbench.priceWithBaseFee", { seconds: billedSeconds })
+                                                    : t("workbench.priceBreakdownSeconds", { unit: formatModelUnitPrice(activeModelPrice, priceUnitLabels), seconds: billedSeconds })
                                                 : t("workbench.priceBySourceDuration")
                                             : activeModelPrice.resolution
                                               ? `${activeModelPrice.resolution} · ${t("workbench.priceByClip")}`
@@ -948,7 +1042,7 @@ function LogCard({ log, now, selected, active, onSelectedChange, onClick }: { lo
                     <div className="truncate text-sm font-semibold leading-5">{log.title}</div>
                     <div className="mt-2 flex flex-wrap gap-1">
                         {log.size && <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.size}</Tag>}
-                        {log.resolution && <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.resolution}p</Tag>}
+                        {log.resolution && <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{videoResolutionLabel(log.resolution)}</Tag>}
                         {log.seconds && <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.seconds}s</Tag>}
                     </div>
                 </div>
@@ -980,7 +1074,13 @@ async function readStoredLogs() {
 }
 
 async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog> {
-    const video = log.video?.storageKey ? { ...log.video, url: await resolveMediaUrl(log.video.storageKey, log.video.url) } : log.video;
+    const video = log.video
+        ? {
+              ...log.video,
+              ...(log.video.serverUrl ? { serverUrl: log.video.serverUrl } : {}),
+              url: await resolveMediaUrl(log.video.storageKey, log.video.serverUrl || log.video.url || ""),
+          }
+        : log.video;
     const references = await Promise.all(
         (log.references || []).map(async (item) => {
             void ensureImagePreview(item.storageKey);
@@ -1023,7 +1123,13 @@ function serializeLog(log: GenerationLog): GenerationLog {
         references: log.references.map((item) => ({ ...item, dataUrl: item.storageKey ? "" : item.dataUrl })),
         videoReferences: (log.videoReferences || []).map((item) => ({ ...item, url: item.storageKey ? "" : item.url })),
         audioReferences: (log.audioReferences || []).map((item) => ({ ...item, url: item.storageKey ? "" : item.url })),
-        video: log.video?.storageKey ? { ...log.video, url: "" } : log.video,
+        video: log.video
+            ? {
+                  ...log.video,
+                  url: log.video.storageKey ? "" : log.video.url,
+                  ...(log.video.serverUrl ? { serverUrl: log.video.serverUrl } : {}),
+              }
+            : log.video,
     };
 }
 
@@ -1092,23 +1198,34 @@ function buildLog({ prompt, model, config, references, videoReferences, audioRef
 }
 
 function buildVideoConfig(config: AiConfig, model: string): AiConfig {
-    const spec = getCiyuanModel(modelOptionName(model))?.video;
+    const modelName = modelOptionName(model);
+    const spec = getCiyuanModel(modelName)?.video;
+    const videoMode = spec && !spec.frames ? "reference" : config.videoMode === "reference" ? "reference" : "frames";
+    const rawResolution = normalizeResolution(config.vquality);
+    const resolvedQuality =
+        spec && !spec.resolutions?.length
+            ? ""
+            : spec?.resolutions?.length && !spec.resolutions.some((value) => value.replace(/p$/i, "").toLowerCase() === rawResolution.toLowerCase())
+              ? normalizeResolution(spec.default_resolution)
+              : rawResolution;
     return {
         ...config,
         model,
         videoModel: model,
         size: spec?.prompt_only || (spec && !spec.aspect_ratios?.length) ? "" : normalizeVideoSize(config.size),
-        videoSeconds: spec?.prompt_only ? "" : normalizeVideoSeconds(config.videoSeconds, spec),
-        vquality: spec && !spec.resolutions?.length ? "" : normalizeResolution(config.vquality),
+        videoSeconds: spec?.prompt_only ? "" : normalizeVideoSeconds(config.videoSeconds, spec, modelName, videoMode),
+        vquality: resolvedQuality,
         videoGenerateAudio: String(boolConfig(config.videoGenerateAudio, true)),
         videoWatermark: String(boolConfig(config.videoWatermark, false)),
-        videoMode: config.videoMode === "reference" ? "reference" : "frames",
+        videoMode,
     };
 }
 
-function normalizeVideoSeconds(value: string, spec?: CiyuanVideoSpec) {
-    if (String(value).trim() === "-1") return "-1";
-    return clampVideoSeconds(value, spec?.min_seconds, spec?.max_seconds, usesSourceVideoDuration(spec));
+function normalizeVideoSeconds(value: string, spec?: CiyuanVideoSpec, modelName?: string, videoMode?: string) {
+    if (String(value).trim() === "-1" && !spec) return "-1";
+    const isOminiFrames = Boolean(modelName && /^omini-/i.test(modelName) && spec?.frames && videoMode !== "reference");
+    const maxSeconds = isOminiFrames && spec ? Math.min(10, spec.max_seconds) : spec?.max_seconds;
+    return clampVideoSeconds(value, spec?.min_seconds, maxSeconds);
 }
 
 function normalizeVideoSize(value: string) {

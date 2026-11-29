@@ -1,6 +1,7 @@
 import { modelOptionName } from "@/stores/use-config-store";
 
 export const SHOWCASE_CANVAS_HANDOFF_STORAGE_KEY = "ciyuan-canvas-handoff";
+export const SHOWCASE_CANVAS_HANDOFF_SESSION_KEY = "ciyuan-canvas-handoff-session";
 const HANDOFF_TTL_MS = 30 * 60 * 1000;
 
 type StoredCanvasHandoffEntry = {
@@ -10,18 +11,53 @@ type StoredCanvasHandoffEntry = {
     createdAt?: number;
 };
 
-type StorageLike = Pick<Storage, "getItem" | "setItem"> | null | undefined;
+type StorageLike = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">> | null | undefined;
 
 export type ResolvedWorkbenchHandoff = {
     model: string;
     prompt: string;
     cleanedSearch: string;
+    handoffId?: string;
 };
+
+function readSessionHandoffMap(sessionStorage: StorageLike): Record<string, StoredCanvasHandoffEntry> {
+    if (!sessionStorage) return {};
+    try {
+        const raw = sessionStorage.getItem(SHOWCASE_CANVAS_HANDOFF_SESSION_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw) as Record<string, StoredCanvasHandoffEntry>;
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+export function clearWorkbenchHandoffSession(sessionStorage?: StorageLike, handoffId?: string) {
+    if (!sessionStorage) return;
+    try {
+        if (!handoffId) {
+            if (typeof sessionStorage.removeItem === "function") {
+                sessionStorage.removeItem(SHOWCASE_CANVAS_HANDOFF_SESSION_KEY);
+            } else {
+                sessionStorage.setItem(SHOWCASE_CANVAS_HANDOFF_SESSION_KEY, "{}");
+            }
+            return;
+        }
+        const current = readSessionHandoffMap(sessionStorage);
+        if (Object.hasOwn(current, handoffId)) {
+            delete current[handoffId];
+            sessionStorage.setItem(SHOWCASE_CANVAS_HANDOFF_SESSION_KEY, JSON.stringify(current));
+        }
+    } catch {
+        // Ignore storage write errors in restricted privacy contexts.
+    }
+}
 
 export function resolveWorkbenchHandoff(input: {
     search: string;
     capability: "image" | "video";
     storage?: StorageLike;
+    sessionStorage?: StorageLike;
     now?: number;
 }): ResolvedWorkbenchHandoff | null {
     const raw = input.search.replace(/^\?/, "");
@@ -63,6 +99,27 @@ export function resolveWorkbenchHandoff(input: {
         }
     }
 
+    if (handoffId && input.sessionStorage) {
+        if (storedEntry) {
+            try {
+                const sessionMap = readSessionHandoffMap(input.sessionStorage);
+                sessionMap[handoffId] = {
+                    capability: input.capability,
+                    model: urlModel || storedEntry.model?.trim() || "",
+                    prompt: storedEntry.prompt?.trim() || urlPrompt,
+                };
+                input.sessionStorage.setItem(SHOWCASE_CANVAS_HANDOFF_SESSION_KEY, JSON.stringify(sessionMap));
+            } catch {
+                // Ignore sessionStorage quota/security errors.
+            }
+        } else {
+            const sessionCandidate = readSessionHandoffMap(input.sessionStorage)[handoffId];
+            if (sessionCandidate && (!sessionCandidate.capability || sessionCandidate.capability === input.capability)) {
+                storedEntry = sessionCandidate;
+            }
+        }
+    }
+
     const model = urlModel || storedEntry?.model?.trim() || "";
     const prompt = storedEntry?.prompt?.trim() || urlPrompt;
 
@@ -74,6 +131,7 @@ export function resolveWorkbenchHandoff(input: {
         model,
         prompt,
         cleanedSearch: params.toString(),
+        ...(handoffId ? { handoffId } : {}),
     };
 }
 

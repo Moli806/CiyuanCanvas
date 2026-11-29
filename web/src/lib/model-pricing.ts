@@ -6,6 +6,15 @@ export type CiyuanPricingUsageField = {
     enum?: string[];
 };
 
+export type CiyuanPricingPluginVariant = {
+    plugin_key: string;
+    plugin_name?: string;
+    icon?: string;
+    billing_expr?: string;
+    billing_mode?: string;
+    billing_usage_schema?: Record<string, CiyuanPricingUsageField>;
+};
+
 export type CiyuanPricingEntry = {
     model_name: string;
     quota_type?: number;
@@ -16,6 +25,8 @@ export type CiyuanPricingEntry = {
     billing_mode?: string;
     billing_expr?: string;
     billing_usage_schema?: Record<string, CiyuanPricingUsageField>;
+    billing_plugin_variants?: CiyuanPricingPluginVariant[];
+    ordinary_pricing?: boolean;
 };
 
 export type ModelPriceUnit = "second" | "clip" | "image" | "request";
@@ -28,6 +39,10 @@ export type ModelPriceContext = {
     count?: number;
     userGroup?: string;
     groupRatios?: Record<string, number>;
+    autoGroups?: string[];
+    params?: Record<string, unknown>;
+    headers?: Record<string, string>;
+    now?: Date;
     spec?: CiyuanModel;
     allowResolutionRange?: boolean;
 };
@@ -42,6 +57,7 @@ export type ResolvedModelPrice = {
     videoInputMultiplier?: number;
     totalPrice?: number;
     resolution?: string;
+    hasBaseFee?: boolean;
 };
 
 type TokenType = "num" | "str" | "ident" | "op" | "punct" | "eof";
@@ -58,6 +74,7 @@ type ExprNode =
 
 type ExprUsage = {
     seconds: boolean;
+    extraSeconds: boolean;
     requests: boolean;
     resolution: boolean;
     videoInput: boolean;
@@ -71,8 +88,10 @@ type CompiledExpr = {
     usage: ExprUsage;
 };
 
-const TOKEN_VARS = new Set(["p", "c", "cr", "cc", "cc1h", "cc12h", "len"]);
+const TOKEN_VARS = new Set(["p", "c", "cr", "cc", "cc1h", "cc12h", "len", "img", "img_cr", "img_o", "ai", "ao"]);
 const compiledCache = new Map<string, CompiledExpr | null>();
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const WEEKDAY_MAP: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 function tokenize(source: string): Token[] | null {
     const tokens: Token[] = [];
@@ -150,7 +169,7 @@ function compileExpr(source: string): CompiledExpr | null {
         return null;
     }
     let cursor = 0;
-    const usage: ExprUsage = { seconds: false, requests: false, resolution: false, videoInput: false, imageCount: false, fixed: false, tokens: false };
+    const usage: ExprUsage = { seconds: false, extraSeconds: false, requests: false, resolution: false, videoInput: false, imageCount: false, fixed: false, tokens: false };
     const peek = () => tokens[cursor];
     const eat = () => tokens[cursor++];
 
@@ -286,11 +305,13 @@ function compileExpr(source: string): CompiledExpr | null {
                 eat();
                 if (token.value === "fixed") usage.fixed = true;
                 if (token.value === "u" && args[0]?.kind === "lit" && typeof args[0].value === "string") {
-                    const key = args[0].value;
+                    const key = args[0].value.trim();
                     if (key === "seconds" || key === "duration") usage.seconds = true;
+                    if (key === "extra_seconds") usage.extraSeconds = true;
                     if (key === "requests") usage.requests = true;
                     if (key === "resolution") usage.resolution = true;
                     if (key === "video_input") usage.videoInput = true;
+                    if (key === "image_count") usage.imageCount = true;
                 }
                 return { kind: "call", name: token.value, args };
             }
@@ -311,7 +332,95 @@ function compileExpr(source: string): CompiledExpr | null {
 type EvalEnv = {
     usage: Record<string, ExprValue>;
     vars: Record<string, ExprValue>;
+    params: Record<string, unknown>;
+    headers: Record<string, string>;
+    now: Date;
 };
+
+function toExprValue(raw: unknown): ExprValue {
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+    if (typeof raw === "string" || typeof raw === "boolean") return raw;
+    return String(raw);
+}
+
+function lookupParamPath(params: Record<string, unknown>, rawPath: string): ExprValue {
+    const trimmed = rawPath.trim();
+    if (!trimmed) return null;
+    if (Object.hasOwn(params, trimmed)) return toExprValue(params[trimmed]);
+    const parts = trimmed.split(".");
+    let current: unknown = params;
+    for (const part of parts) {
+        if (!part || current === null || current === undefined || typeof current !== "object") return null;
+        if (Array.isArray(current)) {
+            const idx = Number(part);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= current.length) return null;
+            current = current[idx];
+        } else {
+            const record = current as Record<string, unknown>;
+            if (!Object.hasOwn(record, part)) return null;
+            current = record[part];
+        }
+    }
+    return toExprValue(current);
+}
+
+function getDateFormatter(tz: string): Intl.DateTimeFormat {
+    const trimmed = tz.trim();
+    const key = trimmed || "UTC";
+    const cached = dateFormatterCache.get(key);
+    if (cached) return cached;
+    let formatter: Intl.DateTimeFormat;
+    try {
+        formatter = new Intl.DateTimeFormat("en-US", {
+            timeZone: key,
+            year: "numeric",
+            month: "numeric",
+            day: "numeric",
+            weekday: "short",
+            hour: "numeric",
+            minute: "numeric",
+            hourCycle: "h23",
+        });
+    } catch {
+        formatter = new Intl.DateTimeFormat("en-US", {
+            timeZone: "UTC",
+            year: "numeric",
+            month: "numeric",
+            day: "numeric",
+            weekday: "short",
+            hour: "numeric",
+            minute: "numeric",
+            hourCycle: "h23",
+        });
+    }
+    if (dateFormatterCache.size >= 64) dateFormatterCache.clear();
+    dateFormatterCache.set(key, formatter);
+    return formatter;
+}
+
+function evalTimePart(fn: "hour" | "minute" | "weekday" | "month" | "day", tz: string, now: Date): number | undefined {
+    const parts = getDateFormatter(tz).formatToParts(now);
+    const getPart = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value || "";
+    if (fn === "hour") {
+        const val = Number(getPart("hour"));
+        return Number.isFinite(val) ? val % 24 : undefined;
+    }
+    if (fn === "minute") {
+        const val = Number(getPart("minute"));
+        return Number.isFinite(val) ? val : undefined;
+    }
+    if (fn === "month") {
+        const val = Number(getPart("month"));
+        return Number.isFinite(val) ? val : undefined;
+    }
+    if (fn === "day") {
+        const val = Number(getPart("day"));
+        return Number.isFinite(val) ? val : undefined;
+    }
+    const weekday = getPart("weekday");
+    return Object.hasOwn(WEEKDAY_MAP, weekday) ? WEEKDAY_MAP[weekday] : undefined;
+}
 
 function evalNode(node: ExprNode, env: EvalEnv): ExprValue | undefined {
     switch (node.kind) {
@@ -376,14 +485,39 @@ function evalNode(node: ExprNode, env: EvalEnv): ExprValue | undefined {
                 if (node.args.length !== 1) return undefined;
                 const key = evalNode(node.args[0], env);
                 if (typeof key !== "string") return undefined;
-                return Object.hasOwn(env.usage, key) ? env.usage[key] : null;
+                const trimmed = key.trim();
+                return Object.hasOwn(env.usage, trimmed) ? env.usage[trimmed] : null;
+            }
+            if (node.name === "param") {
+                if (node.args.length !== 1) return undefined;
+                const path = evalNode(node.args[0], env);
+                if (typeof path !== "string") return undefined;
+                return lookupParamPath(env.params, path);
+            }
+            if (node.name === "header") {
+                if (node.args.length !== 1) return undefined;
+                const key = evalNode(node.args[0], env);
+                if (typeof key !== "string") return undefined;
+                const normalized = key.trim().toLowerCase();
+                return normalized && Object.hasOwn(env.headers, normalized) ? env.headers[normalized] : "";
             }
             if (node.name === "has") {
                 if (node.args.length !== 2) return undefined;
                 const haystack = evalNode(node.args[0], env);
                 const needle = evalNode(node.args[1], env);
-                if (typeof haystack !== "string" || typeof needle !== "string") return undefined;
-                return haystack.includes(needle);
+                if (haystack === undefined || typeof needle !== "string") return undefined;
+                if (haystack === null || needle === "") return false;
+                return String(haystack).includes(needle);
+            }
+            if (node.name === "hour" || node.name === "minute" || node.name === "weekday" || node.name === "month" || node.name === "day") {
+                if (node.args.length > 1) return undefined;
+                let tz = "";
+                if (node.args.length === 1) {
+                    const tzArg = evalNode(node.args[0], env);
+                    if (typeof tzArg !== "string") return undefined;
+                    tz = tzArg;
+                }
+                return evalTimePart(node.name, tz, env.now);
             }
             const values = node.args.map((arg) => evalNode(arg, env));
             if (values.some((item) => typeof item !== "number")) return undefined;
@@ -414,10 +548,22 @@ export function normalizePricingResolution(raw?: string, candidates?: string[]):
     return normalized;
 }
 
-function resolveGroupRatio(entry: CiyuanPricingEntry, userGroup?: string, groupRatios?: Record<string, number>): number {
+function resolveGroupRatio(entry: CiyuanPricingEntry, userGroup?: string, groupRatios?: Record<string, number>, autoGroups?: string[]): number {
     if (!groupRatios) return 1;
     const enabled = entry.enable_groups || [];
-    if (userGroup && (enabled.includes(userGroup) || enabled.includes("all"))) {
+    const isGroupAllowed = (group: string) => enabled.includes(group) || enabled.includes("all");
+    if (userGroup && userGroup !== "auto" && isGroupAllowed(userGroup)) {
+        const direct = groupRatios[userGroup];
+        if (typeof direct === "number" && Number.isFinite(direct) && direct >= 0) return direct;
+    }
+    if (autoGroups?.length) {
+        for (const group of autoGroups) {
+            if (!group || !isGroupAllowed(group)) continue;
+            const ratio = groupRatios[group];
+            if (typeof ratio === "number" && Number.isFinite(ratio) && ratio >= 0) return ratio;
+        }
+    }
+    if (userGroup && isGroupAllowed(userGroup)) {
         const direct = groupRatios[userGroup];
         if (typeof direct === "number" && Number.isFinite(direct) && direct >= 0) return direct;
     }
@@ -425,6 +571,72 @@ function resolveGroupRatio(entry: CiyuanPricingEntry, userGroup?: string, groupR
         .map((group) => groupRatios[group])
         .filter((ratio): ratio is number => typeof ratio === "number" && Number.isFinite(ratio) && ratio >= 0);
     return candidates.length ? Math.min(...candidates) : 1;
+}
+
+function isUsableMediaExpr(compiled: CompiledExpr | null): compiled is CompiledExpr {
+    if (!compiled) return false;
+    if (
+        compiled.usage.tokens &&
+        !compiled.usage.seconds &&
+        !compiled.usage.extraSeconds &&
+        !compiled.usage.requests &&
+        !compiled.usage.fixed &&
+        !compiled.usage.imageCount
+    ) {
+        return false;
+    }
+    return true;
+}
+
+function normalizeHeadersMap(headers?: Record<string, string>): Record<string, string> {
+    if (!headers) return {};
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(headers)) {
+        const k = key.trim().toLowerCase();
+        const v = String(value ?? "").trim();
+        if (k && v) out[k] = v;
+    }
+    return out;
+}
+
+function selectPricingExprTarget(
+    entry: CiyuanPricingEntry,
+    capability: CiyuanCapability | undefined,
+    spec: CiyuanModel | undefined,
+): { compiled: CompiledExpr; schema?: Record<string, CiyuanPricingUsageField> } | null {
+    const variants = entry.billing_plugin_variants;
+    const preferPluginVariant =
+        capability !== "text" &&
+        Boolean(variants?.length) &&
+        (capability === "video" || capability === "audio" || spec?.transport === "media-task" || entry.ordinary_pricing === false);
+
+    const findUsableVariant = () => {
+        if (!variants?.length || capability === "text") return null;
+        const ordered = [...variants].sort((a, b) => (a.plugin_key === "ciyuan-media" ? -1 : b.plugin_key === "ciyuan-media" ? 1 : 0));
+        for (const variant of ordered) {
+            if (variant.billing_mode === "tiered_expr" && variant.billing_expr?.trim()) {
+                const compiled = compileExpr(variant.billing_expr);
+                if (isUsableMediaExpr(compiled)) {
+                    return { compiled, schema: variant.billing_usage_schema || entry.billing_usage_schema };
+                }
+            }
+        }
+        return null;
+    };
+
+    if (preferPluginVariant) {
+        const matched = findUsableVariant();
+        if (matched) return matched;
+    }
+
+    if (entry.billing_mode === "tiered_expr" && entry.billing_expr?.trim()) {
+        const compiled = compileExpr(entry.billing_expr);
+        if (isUsableMediaExpr(compiled)) {
+            return { compiled, schema: entry.billing_usage_schema };
+        }
+    }
+
+    return findUsableVariant();
 }
 
 function roundPrice(value: number): number {
@@ -447,25 +659,21 @@ export function formatMultiplier(multiplier?: number): string {
 export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context: ModelPriceContext = {}): ResolvedModelPrice | null {
     if (!entry) return null;
     const capability = context.capability ?? context.spec?.capability;
-    const groupRatio = resolveGroupRatio(entry, context.userGroup, context.groupRatios);
+    const groupRatio = resolveGroupRatio(entry, context.userGroup, context.groupRatios, context.autoGroups);
     const hasReferenceVideo = Boolean(context.hasReferenceVideo);
 
-    if (entry.billing_mode === "tiered_expr" && entry.billing_expr?.trim()) {
-        const compiled = compileExpr(entry.billing_expr);
-        if (!compiled) return null;
-        if (compiled.usage.tokens && !compiled.usage.seconds && !compiled.usage.requests && !compiled.usage.fixed && !compiled.usage.imageCount) {
-            return null;
-        }
-
+    const exprTarget = selectPricingExprTarget(entry, capability, context.spec);
+    if (exprTarget) {
+        const { compiled, schema } = exprTarget;
         const unit: ModelPriceUnit = compiled.usage.seconds
             ? "second"
-            : capability === "image"
+            : compiled.usage.imageCount || capability === "image"
               ? "image"
               : capability === "video"
                 ? "clip"
                 : "request";
 
-        const schemaResolutions = entry.billing_usage_schema?.resolution?.enum || [];
+        const schemaResolutions = schema?.resolution?.enum || [];
         const specResolutions = context.spec?.video?.resolutions || [];
         const availableResolutions = schemaResolutions.length ? schemaResolutions : specResolutions;
         const normalizedActive = normalizePricingResolution(context.resolution, availableResolutions);
@@ -475,12 +683,17 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
                 : "";
         const fallbackResolution = normalizePricingResolution(context.spec?.video?.default_resolution || availableResolutions[0] || "", availableResolutions);
         const activeResolution = validActive || fallbackResolution;
+        const normalizedHeaders = normalizeHeadersMap(context.headers);
+        const requestParams = context.params ?? {};
+        const evalNow = context.now ?? new Date();
 
         const evaluateAt = (resolution: string, videoInput: boolean, seconds = 1, count = 1): number | null => {
             const raw = evalNumeric(compiled, {
                 usage: {
                     seconds,
                     duration: seconds,
+                    extra_seconds: Math.max(0, seconds - 10),
+                    image_count: count,
                     requests: 1,
                     resolution: resolution || null,
                     video_input: videoInput,
@@ -489,6 +702,9 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
                 vars: {
                     image_count: count,
                 },
+                params: requestParams,
+                headers: normalizedHeaders,
+                now: evalNow,
             });
             return raw === null ? null : roundPrice(raw * groupRatio);
         };
@@ -524,7 +740,10 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
         const videoInputMultiplier = videoInputSurcharge && baseUnitPrice && baseUnitPrice > 0 ? roundPrice(unitPrice / baseUnitPrice) : undefined;
 
         let totalPrice: number | undefined;
+        let hasBaseFee = false;
         if (unit === "second") {
+            const zeroSecondsPrice = evaluateAt(activeResolution, hasReferenceVideo, 0, 1);
+            hasBaseFee = Boolean(zeroSecondsPrice !== null && zeroSecondsPrice > 1e-9);
             if (typeof context.seconds === "number" && Number.isFinite(context.seconds) && context.seconds > 0) {
                 const exactTotal = evaluateAt(activeResolution, hasReferenceVideo, context.seconds, 1);
                 if (exactTotal !== null) totalPrice = exactTotal;
@@ -533,6 +752,9 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
             const imageCount = typeof context.count === "number" && Number.isFinite(context.count) && context.count > 0 ? Math.floor(context.count) : 1;
             const exactTotal = compiled.usage.imageCount ? evaluateAt(activeResolution, hasReferenceVideo, 1, imageCount) : roundPrice(unitPrice * imageCount);
             if (exactTotal !== null) totalPrice = exactTotal;
+        } else if (compiled.usage.extraSeconds && typeof context.seconds === "number" && Number.isFinite(context.seconds) && context.seconds > 0) {
+            const exactTotal = evaluateAt(activeResolution, hasReferenceVideo, context.seconds, 1);
+            totalPrice = exactTotal ?? unitPrice;
         } else {
             totalPrice = unitPrice;
         }
@@ -547,6 +769,7 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
             videoInputMultiplier,
             totalPrice,
             resolution: compiled.usage.resolution ? activeResolution || undefined : undefined,
+            ...(hasBaseFee ? { hasBaseFee: true } : {}),
         };
     }
 

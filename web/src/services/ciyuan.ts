@@ -106,6 +106,7 @@ export type CiyuanBootstrap = {
 export type CiyuanPricingSnapshot = {
     models: Record<string, CiyuanPricingEntry>;
     groupRatios: Record<string, number>;
+    autoGroups: string[];
 };
 
 export class CiyuanUnauthorizedError extends Error {
@@ -281,24 +282,63 @@ export function ciyuanSessionFetch(path: string, init: RequestInit = {}) {
     return sessionRequest(path, init);
 }
 
-function isSameOriginRequest(config: AxiosRequestConfig): boolean {
-    try {
-        const resolved = new URL(config.url ?? "", config.baseURL || window.location.origin);
-        return resolved.origin === window.location.origin;
-    } catch {
-        return false;
+function hasUnsafeUrlInput(value: unknown): boolean {
+    if (value === undefined || value === null) return false;
+    const text = String(value);
+    return /[\\\x00-\x1f\x7f]/.test(text) || /^\s/.test(text);
+}
+
+function buildAxiosUri(config: AxiosRequestConfig): string {
+    const rawUrl = typeof config.url === "string" ? config.url : "";
+    const rawBase = typeof config.baseURL === "string" ? config.baseURL : "";
+    if (typeof axios.getUri === "function") {
+        return axios.getUri({ url: rawUrl, baseURL: rawBase || undefined });
     }
+    if (/^([a-z][a-z\d+\-.]*:)?\/\//i.test(rawUrl)) return rawUrl;
+    if (!rawBase) return rawUrl;
+    return rawUrl ? `${rawBase.replace(/\/+$/, "")}/${rawUrl.replace(/^\/+/, "")}` : rawBase;
+}
+
+function resolveAxiosRequestTarget(config: AxiosRequestConfig): { href: string; sameOrigin: boolean } {
+    if (hasUnsafeUrlInput(config.url) || hasUnsafeUrlInput(config.baseURL)) {
+        throw new Error("Invalid request URL");
+    }
+    const uri = buildAxiosUri(config);
+    if (!uri || /[\\\x00-\x1f\x7f]/.test(uri)) {
+        throw new Error("Invalid request URL");
+    }
+    const hasWindowOrigin = typeof window !== "undefined" && Boolean(window.location?.origin);
+    const baseOrigin = hasWindowOrigin ? window.location.origin : "https://ciyuan.local";
+    let resolved: URL;
+    try {
+        resolved = new URL(uri, baseOrigin);
+    } catch {
+        throw new Error("Invalid request URL");
+    }
+    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
+        throw new Error("Invalid request URL");
+    }
+    const sameOrigin = hasWindowOrigin
+        ? resolved.origin === baseOrigin
+        : resolved.origin === baseOrigin && !/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(uri.trim());
+    return { href: resolved.href, sameOrigin };
 }
 
 export async function ciyuanAxios<T = unknown>(config: AxiosRequestConfig): Promise<AxiosResponse<T>> {
-    // 渠道 baseUrl 可被改成外部域；会话令牌只随同源请求发送，避免外泄到第三方主机。
-    const sameOrigin = isSameOriginRequest(config);
+    // 渠道 baseUrl 可被改成外部域；统一按单一解析结果归一化 URL，仅严格同源才携带会话令牌与凭据。
+    const { href, sameOrigin } = resolveAxiosRequestTarget(config);
     const version = sessionVersion;
-    const run = async () => {
+    const run = async (forceRefresh = false) => {
         const headers = new AxiosHeaders(config.headers as Record<string, string> | undefined);
-        if (sameOrigin) headers.set("Authorization", `Bearer ${await getSessionAccessToken()}`);
+        if (sameOrigin) headers.set("Authorization", `Bearer ${await getSessionAccessToken(forceRefresh)}`);
         if (sameOrigin && version !== sessionVersion) throw new DOMException("Session changed", "AbortError");
-        const response = await axios.request<T>({ ...config, headers });
+        const response = await axios.request<T>({
+            ...config,
+            url: href,
+            baseURL: undefined,
+            withCredentials: sameOrigin,
+            headers,
+        });
         if (sameOrigin && version !== sessionVersion) throw new DOMException("Session changed", "AbortError");
         return response;
     };
@@ -308,7 +348,7 @@ export async function ciyuanAxios<T = unknown>(config: AxiosRequestConfig): Prom
         if (sameOrigin && version !== sessionVersion) throw new DOMException("Session changed", "AbortError");
         if (sameOrigin && axios.isAxiosError(error) && error.response?.status === 401) {
             sessionAccessToken = null;
-            return run();
+            return run(true);
         }
         throw error;
     }
@@ -336,6 +376,7 @@ export async function fetchCiyuanPricing(): Promise<CiyuanPricingSnapshot> {
         message?: string;
         data?: CiyuanPricingEntry[];
         group_ratio?: Record<string, number>;
+        auto_groups?: unknown[];
     } | null;
     if (!response.ok || !payload?.success || !Array.isArray(payload.data)) {
         throw new Error(readMessage(payload) || "读取模型价格失败");
@@ -347,6 +388,7 @@ export async function fetchCiyuanPricing(): Promise<CiyuanPricingSnapshot> {
     return {
         models,
         groupRatios: payload.group_ratio && typeof payload.group_ratio === "object" ? payload.group_ratio : {},
+        autoGroups: Array.isArray(payload.auto_groups) ? payload.auto_groups.filter((group): group is string => typeof group === "string" && Boolean(group.trim())) : [],
     };
 }
 
@@ -419,10 +461,21 @@ export async function createCiyuanVideoTask(
         throw new Error("首尾帧模式不支持参考视频或参考音乐");
     }
 
-    const duration = usesSourceVideoDuration(spec) ? (videos[0]?.durationMs ?? 0) / 1000 : Math.trunc(Number(config.videoSeconds) || 6);
     const maxSeconds = /^omini-/i.test(model) && spec.frames && config.videoMode === "frames" ? Math.min(10, spec.max_seconds) : spec.max_seconds;
-    if (duration < spec.min_seconds || duration > maxSeconds) {
-        throw new Error(`${model} 时长需为 ${spec.min_seconds}-${maxSeconds} 秒`);
+    const minSeconds = Math.max(1, Math.round(spec.min_seconds));
+    let duration: number;
+    if (usesSourceVideoDuration(spec)) {
+        const rawSeconds = (videos[0]?.durationMs ?? 0) / 1000;
+        if (!Number.isFinite(rawSeconds) || rawSeconds <= 0 || rawSeconds > maxSeconds) {
+            throw new Error(`${model} 时长需为 ${minSeconds}-${maxSeconds} 秒`);
+        }
+        duration = Math.min(maxSeconds, Math.max(minSeconds, Math.round(rawSeconds)));
+    } else {
+        const rawConfigSeconds = Number(config.videoSeconds);
+        duration = Number.isFinite(rawConfigSeconds) && rawConfigSeconds > 0 ? Math.round(rawConfigSeconds) : 6;
+        if (!Number.isInteger(duration) || duration < minSeconds || duration > maxSeconds) {
+            throw new Error(`${model} 时长需为 ${minSeconds}-${maxSeconds} 秒`);
+        }
     }
     const requested = normalizeVideoResolution(config.vquality);
     const resolution = spec.resolutions.includes(requested) ? requested : spec.default_resolution;
@@ -508,31 +561,104 @@ export async function requestCiyuanMediaImages(config: AiConfig, prompt: string,
 const VIDEO_REFERENCE_MAX_EDGE = 2048;
 const VIDEO_REFERENCE_JPEG_QUALITY = 0.85;
 const VIDEO_REFERENCE_PASSTHROUGH_BYTES = 1.5 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mov", "mp3", "wav", "m4a", "ogg"]);
+const UPLOAD_MIME_EXTENSIONS: Record<string, string> = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "video/quicktime": "mov",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/m4a": "m4a",
+    "audio/ogg": "ogg",
+    "application/ogg": "ogg",
+};
+
+function cleanUploadMime(mime?: string) {
+    return (mime || "").split(";")[0].trim().toLowerCase();
+}
+
+function resolveUploadFileName(rawName: string | undefined, mimeType: string | undefined, fallbackName: string): string {
+    const cleanedName = (rawName || "")
+        .split(/[\\/]/)
+        .pop()
+        ?.trim() || "";
+    const extMatch = cleanedName.match(/^(.*)\.([a-zA-Z0-9]+)$/);
+    const existingExt = extMatch?.[2]?.toLowerCase() || "";
+    if (existingExt && ALLOWED_UPLOAD_EXTENSIONS.has(existingExt)) {
+        const normalizedExt = existingExt === "jpeg" ? "jpg" : existingExt;
+        const stem = extMatch?.[1]?.trim() || fallbackName.replace(/\.[^.]+$/, "") || "ref";
+        return `${stem}.${normalizedExt}`;
+    }
+    const inferredExt = UPLOAD_MIME_EXTENSIONS[cleanUploadMime(mimeType)];
+    if (inferredExt) {
+        const stem = (extMatch ? extMatch[1] : cleanedName).trim() || fallbackName.replace(/\.[^.]+$/, "") || "ref";
+        return `${stem}.${inferredExt}`;
+    }
+    return fallbackName;
+}
+
+function replaceFileExtension(fileName: string, nextExt: string): string {
+    const stem = fileName.replace(/\.[^.]+$/, "").trim() || "ref";
+    return `${stem}.${nextExt}`;
+}
 
 // 视频参考图由上游跨公网回源下载，几 MB 的无损 PNG 常在传输中途断流；
-// 超过阈值时先缩到 2048px 再编码，编码结果反而更大时保留原图。
-async function shrinkVideoReference(dataUrl: string): Promise<{ blob: Blob; name: string }> {
-    const original = await (await fetch(dataUrl)).blob();
-    if (original.size <= VIDEO_REFERENCE_PASSTHROUGH_BYTES) return { blob: original, name: "ref.png" };
-    const bitmap = await createImageBitmap(original);
-    const scale = Math.min(1, VIDEO_REFERENCE_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
-    const width = Math.max(1, Math.round(bitmap.width * scale));
-    const height = Math.max(1, Math.round(bitmap.height * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext("2d");
-    if (!context) {
-        bitmap.close();
-        return { blob: original, name: "ref.png" };
+// 超过阈值时先缩到 2048px 再编码，跳过 GIF/WebP 动图，解码异常或体积未缩小时保留原图。
+async function shrinkVideoReference(dataUrl: string, originalName?: string, mimeHint?: string, signal?: AbortSignal): Promise<{ blob: Blob; name: string }> {
+    signal?.throwIfAborted();
+    const original = await (await fetch(dataUrl, { signal })).blob();
+    signal?.throwIfAborted();
+    const mime = cleanUploadMime(original.type) || cleanUploadMime(mimeHint);
+    const fallbackFileName = resolveUploadFileName(originalName, mime, "ref.png");
+    const lowerName = fallbackFileName.toLowerCase();
+    if (
+        original.size <= VIDEO_REFERENCE_PASSTHROUGH_BYTES ||
+        mime === "image/gif" ||
+        mime === "image/webp" ||
+        lowerName.endsWith(".gif") ||
+        lowerName.endsWith(".webp")
+    ) {
+        return { blob: original, name: fallbackFileName };
     }
-    context.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
-    const transparent = hasTransparentPixel(context.getImageData(0, 0, width, height).data);
-    const type = transparent ? "image/png" : "image/jpeg";
-    const encoded = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, VIDEO_REFERENCE_JPEG_QUALITY));
-    if (!encoded || encoded.size >= original.size) return { blob: original, name: "ref.png" };
-    return { blob: encoded, name: transparent ? "ref.png" : "ref.jpg" };
+    let bitmap: ImageBitmap | null = null;
+    try {
+        bitmap = await createImageBitmap(original);
+        signal?.throwIfAborted();
+        const scale = Math.min(1, VIDEO_REFERENCE_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+        const width = Math.max(1, Math.round(bitmap.width * scale));
+        const height = Math.max(1, Math.round(bitmap.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d");
+        if (!context) {
+            return { blob: original, name: fallbackFileName };
+        }
+        context.drawImage(bitmap, 0, 0, width, height);
+        bitmap.close();
+        bitmap = null;
+        const transparent = hasTransparentPixel(context.getImageData(0, 0, width, height).data);
+        const type = transparent ? "image/png" : "image/jpeg";
+        const encoded = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, VIDEO_REFERENCE_JPEG_QUALITY));
+        signal?.throwIfAborted();
+        if (!encoded || encoded.size >= original.size) return { blob: original, name: fallbackFileName };
+        return { blob: encoded, name: replaceFileExtension(fallbackFileName, transparent ? "png" : "jpg") };
+    } catch (error) {
+        if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+        return { blob: original, name: fallbackFileName };
+    } finally {
+        bitmap?.close();
+    }
 }
 
 function hasTransparentPixel(pixels: Uint8ClampedArray) {
@@ -543,14 +669,17 @@ function hasTransparentPixel(pixels: Uint8ClampedArray) {
 }
 
 async function uploadReferenceImage(image: ReferenceImage, signal?: AbortSignal) {
-    const { blob, name } = await shrinkVideoReference(await imageToDataUrl(image));
+    const dataUrl = await imageToDataUrl(image, { signal });
+    const { blob, name } = await shrinkVideoReference(dataUrl, image.name, image.type, signal);
     return uploadCanvasAsset(blob, name, signal);
 }
 
 async function uploadReferenceMedia(item: ReferenceVideo | ReferenceAudio, fallbackName: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const blob = item.storageKey ? await getMediaBlob(item.storageKey) : null;
     if (!blob) throw new Error("参考素材读取失败，请重新选择文件");
-    return uploadCanvasAsset(blob, fallbackName, signal);
+    const name = resolveUploadFileName(item.name, item.type || blob.type, fallbackName);
+    return uploadCanvasAsset(blob, name, signal);
 }
 
 async function waitCiyuanTask(taskId: string, signal?: AbortSignal) {
@@ -597,6 +726,7 @@ async function ciyuanPost<T>(path: string, body: unknown, signal?: AbortSignal):
         const response = await ciyuanAxios({ method: "post", url: `/v1${path}`, data: body, headers: { "Content-Type": "application/json" }, signal });
         return unwrap<T>(response.data);
     } catch (error) {
+        if (error instanceof CiyuanUnauthorizedError || (error instanceof DOMException && error.name === "AbortError")) throw error;
         throw new Error(readError(error));
     }
 }
@@ -606,6 +736,7 @@ async function ciyuanGet<T>(path: string, signal?: AbortSignal): Promise<T> {
         const response = await ciyuanAxios({ method: "get", url: `/v1${path}`, signal });
         return unwrap<T>(response.data);
     } catch (error) {
+        if (error instanceof CiyuanUnauthorizedError || (error instanceof DOMException && error.name === "AbortError")) throw error;
         throw new Error(readError(error));
     }
 }
@@ -625,6 +756,7 @@ async function ciyuanGetBlob(path: string, signal?: AbortSignal) {
         }
         return blob;
     } catch (error) {
+        if (error instanceof CiyuanUnauthorizedError || (error instanceof DOMException && error.name === "AbortError")) throw error;
         throw new Error(readError(error));
     }
 }
