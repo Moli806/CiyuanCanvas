@@ -5,7 +5,7 @@ import { Textarea } from "@infinite-canvas/plugin-sdk/ui/textarea";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { useId, useState } from "react";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
-import { ModelPicker } from "@workbench/components/model-picker";
+import { CiyuanModelPicker } from "@workbench/ciyuan/model-picker";
 import { generationOptionCatalog, normalizeGenerationOptions, type GenerationOptionCategory } from "@workbench/lib/generation-options";
 import { useConfigStore } from "@workbench/stores/use-config-store";
 import styles from "./app-config-modal.module.css";
@@ -51,7 +51,7 @@ export function ConfigPreferences() {
             <div className="grid gap-4 md:grid-cols-2">
                 {modelGroups.map(({ capability, modelKey, label }) => <div key={modelKey} className="mb-6 min-w-0">
                     <label htmlFor={`${sectionId}-${modelKey}`} className="mb-2 block w-fit text-sm leading-[22px]">{label}</label>
-                    <ModelPicker id={`${sectionId}-${modelKey}`} config={config} value={config[modelKey]} onChange={(model) => updateConfig(modelKey, model)} capability={capability} fullWidth />
+                    <CiyuanModelPicker id={`${sectionId}-${modelKey}`} config={config} value={config[modelKey]} onChange={(model) => updateConfig(modelKey, model)} capability={capability} pricingContext={capability === "text" || capability === "audio" ? { showTriggerPrice: false, showDropdownPrice: false } : undefined} fullWidth />
                 </div>)}
             </div>
         </section>

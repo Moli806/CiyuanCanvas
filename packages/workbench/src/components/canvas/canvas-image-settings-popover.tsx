@@ -3,10 +3,11 @@ import { createPortal } from "react-dom";
 import { Settings2 } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 
-import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@workbench/components/image-settings-panel";
+import { CiyuanImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@workbench/ciyuan/image-settings-panel";
+import { CiyuanPriceEstimate } from "@workbench/ciyuan/price-estimate";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
-import type { AiConfig } from "@workbench/stores/use-config-store";
+import { modelOptionName, type AiConfig } from "@workbench/stores/use-config-store";
 
 type CanvasImageSettingsPopoverProps = {
     config: AiConfig;
@@ -122,7 +123,16 @@ function ImageSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <ImageSettingsPanel config={config} fixedRatio={fixedRatio} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <CiyuanImageSettingsPanel config={config} model={config.model} fixedRatio={fixedRatio} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <CiyuanPriceEstimate
+                model={modelOptionName(config.model)}
+                capability="image"
+                count={fixedRatio ? 1 : Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)))}
+                size={config.size || "auto"}
+                quality={config.quality || "auto"}
+                background={config.background}
+                className="mt-3"
+            />
         </div>,
         document.body,
     );

@@ -51,8 +51,7 @@ export async function readMediaBlob(storageKey: string | undefined, url: string 
     try {
         if (storageKey) {
             const blob = await store.getItem<Blob>(storageKey);
-            if (!blob) throw new PluginError("PLUGIN_NOT_FOUND");
-            return blob;
+            if (blob) return blob;
         }
         if (!url) throw new PluginError("PLUGIN_NOT_FOUND");
         const response = await fetch(network.url(url), { signal });

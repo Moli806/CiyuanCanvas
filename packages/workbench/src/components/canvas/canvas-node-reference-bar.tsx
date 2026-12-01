@@ -38,7 +38,7 @@ function ReferenceItem({ node, scope, onRemove }: { node: ReadonlyCanvasNode; sc
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const resource = readNodeResource(node, "render", scope);
-    const thumbnail = resource?.kind === "image" ? previewUrlFor(resource.storageKey) : undefined;
+    const thumbnail = resource?.kind === "image" ? previewUrlFor(resource.storageKey, resource.url) : undefined;
     const [failed, setFailed] = useState<string>();
     const trigger = useRef<HTMLDivElement>(null);
     const [popover, setPopover] = useState<AbortController | null>(null);
@@ -70,7 +70,7 @@ function ReferencePreview({ node, resource, scope, signal }: { node: ReadonlyCan
     const [failed, setFailed] = useState<string>();
     const resourceSignal = resource?.signal;
     const playbackSignal = useMemo(() => resourceSignal ? AbortSignal.any([resourceSignal, scope.signal, signal]) : signal, [resourceSignal, scope.signal, signal]);
-    const preview = resource?.kind === "image" ? previewUrlFor(resource.storageKey) : undefined;
+    const preview = resource?.kind === "image" ? previewUrlFor(resource.storageKey, resource.url) : undefined;
     if (resource?.kind === "image") return <div className="w-72 space-y-2">
         {preview && preview !== failed ? <img src={preview} alt={node.title} onError={() => setFailed(preview)} className="max-h-52 w-full rounded-lg object-contain" /> : <div className="grid h-32 place-items-center"><ImageIcon className="size-6 opacity-50" /></div>}
         <button type="button" className="rounded-md px-2 py-1 text-xs hover:bg-black/5 dark:hover:bg-white/10" onClick={() => {

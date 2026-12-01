@@ -1,4 +1,5 @@
 import { defaultConfig, resolveModelForCapability, type AiConfig } from "@workbench/stores/use-config-store";
+import { normalizeCiyuanGenerationConfig } from "@workbench/ciyuan/generation-config";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
@@ -50,7 +51,7 @@ export function getGenerationCount(count: string) {
 }
 
 export function buildGenerationConfig(config: AiConfig, node: ReadonlyCanvasNode | undefined, mode: CanvasNodeGenerationMode): AiConfig {
-    return {
+    const resolved: AiConfig = {
         ...config,
         model: resolveModelForCapability(config, node?.metadata?.model, mode),
         reasoningEffort: node?.metadata?.reasoningEffort || config.reasoningEffort || defaultConfig.reasoningEffort,
@@ -68,6 +69,7 @@ export function buildGenerationConfig(config: AiConfig, node: ReadonlyCanvasNode
         audioInstructions: node?.metadata?.audioInstructions || config.audioInstructions || defaultConfig.audioInstructions,
         count: String(node?.metadata?.count || (mode === "image" ? config.canvasImageCount || config.count : config.count) || defaultConfig.count),
     };
+    return mode === "image" || mode === "video" ? normalizeCiyuanGenerationConfig(resolved, mode) : resolved;
 }
 
 export function hasResumableVideoTask(projectId: string, node: ReadonlyCanvasNode, localMode: boolean) {

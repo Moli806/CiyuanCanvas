@@ -23,7 +23,9 @@ import { models } from "@workbench/services/api/models/runtime";
 import { requestEdit, requestGeneration, requestImageQuestion } from "@workbench/services/api/image";
 import { requestAudioGeneration } from "@workbench/services/api/audio";
 import { createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
-import type { UploadedFile } from "@workbench/services/file-storage";
+import { isCiyuanAssetUrl, mirrorToCanvasAssets } from "@workbench/ciyuan/asset-mirror";
+import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
+import { readImageBlob } from "@workbench/services/image-storage";
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { useAssetStore } from "@workbench/stores/use-asset-store";
 import { getDataUrlByteSize } from "@workbench/lib/image-utils";
@@ -49,6 +51,17 @@ const NODE_STATUS_ERROR = "error" as const;
 function generationErrorMessage(error: unknown) {
     console.error("[canvas] node generation", error);
     return error instanceof ModelExecutionError ? error.message : getPluginErrorMessage(error);
+}
+
+async function withCanvasAssetMirror(source: { input: Blob | string } | { external: UploadedFile }, kind: "video" | "audio", signal: AbortSignal): Promise<{ external: UploadedFile }> {
+    if ("external" in source) return source;
+    const file = await uploadMediaFile(source.input, "file", signal);
+    signal.throwIfAborted();
+    if (!file.url) {
+        const blob = await readMediaBlob(file.storageKey, undefined, { signal });
+        file.url = await mirrorToCanvasAssets(blob, kind, signal);
+    }
+    return { external: file };
 }
 
 function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: CanvasNodeData["metadata"] = {}): CanvasNodeData {
@@ -117,6 +130,15 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     const applyImageResult = useCallback<ApplyCanvasImageResult>(async ({ nodeId, signal, taskId }, url, update, onAccepted) => {
         if (taskId && !task.canApply(taskId, nodeId, signal)) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
         const image = await prepareImage(url, signal);
+        signal.throwIfAborted();
+        if (image.storageKey && (!image.url || !isCiyuanAssetUrl(image.url))) {
+            if (typeof url === "string" && isCiyuanAssetUrl(url)) {
+                image.url = url;
+            } else {
+                const blob = await readImageBlob(image.storageKey, undefined, { signal });
+                image.url = (await mirrorToCanvasAssets(blob, "image", signal)) ?? image.url;
+            }
+        }
         signal.throwIfAborted();
         const revision = session.getSnapshot().revision;
         try {
@@ -209,7 +231,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         request.mediaTarget = { type: CanvasNodeType.Audio, revision: session.getSnapshot().revision };
         const options = task.options(nodeId, sourceId, signal);
         const result = await requestAudioGeneration(config, prompt, options);
-        await session.commitMediaResult({ input: result }, signal, (audio) => applyResult(nodeId, "audio", signal, (nodes) =>
+        await session.commitMediaResult(await withCanvasAssetMirror({ input: result }, "audio", signal), signal, (audio) => applyResult(nodeId, "audio", signal, (nodes) =>
             nodes.map((node) => node.id === nodeId && node.type === CanvasNodeType.Audio
                 ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt, ...buildAudioGenerationMetadata(config) } } : node), options.taskId),
             mediaReceipt(nodeId, signal, options.taskId, onAccepted));
@@ -233,7 +255,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             signal.throwIfAborted();
             if (generationRequestsRef.current.get(nodeId) !== request) throw new PluginError("PLUGIN_INACTIVE");
             if (videoTask.result) {
-                await session.commitMediaResult(await resolveGeneratedVideo(videoTask.result, signal), signal, (video) => {
+                await session.commitMediaResult(await withCanvasAssetMirror(await resolveGeneratedVideo(videoTask.result, signal), "video", signal), signal, (video) => {
                     request.webVideoSubmissionId = undefined;
                     return applyResult(nodeId, "video", signal, (nodes) => nodes.map((node) =>
                         node.id === nodeId && node.type === CanvasNodeType.Video && node.metadata?.webVideoSubmissionId === submissionId && !node.metadata?.webVideoTask ? applyGeneratedVideo(node, video) : node), options.taskId);
@@ -247,7 +269,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             }
             if (videoTask.id !== options.taskId) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
             const result = await waitForVideoGenerationTask(config, videoTask, options);
-            await session.commitMediaResult(await resolveGeneratedVideo(result, signal), signal, (video) => applyResult(nodeId, "video", signal, (nodes) => nodes.map((item) =>
+            await session.commitMediaResult(await withCanvasAssetMirror(await resolveGeneratedVideo(result, signal), "video", signal), signal, (video) => applyResult(nodeId, "video", signal, (nodes) => nodes.map((item) =>
                 item.id === nodeId && item.type === CanvasNodeType.Video ? applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra }) : item), videoTask.id), mediaReceipt(nodeId, signal, options.taskId, onAccepted));
         },
         [projectId, session, observeWebVideo, applyResult, mediaReceipt],

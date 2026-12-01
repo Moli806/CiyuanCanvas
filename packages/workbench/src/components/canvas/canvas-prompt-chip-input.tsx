@@ -284,7 +284,7 @@ function MentionMenu({ container, rect, references, activeIndex, theme, onSelect
 
 function ReferencePreview({ reference }: { reference: CanvasResourceReference }) {
     const [failed, setFailed] = useState<string>();
-    const preview = reference.kind === "image" ? previewUrlFor(reference.storageKey) : undefined;
+    const preview = reference.kind === "image" ? previewUrlFor(reference.storageKey, reference.sourceUrl) : undefined;
     if (preview && preview !== failed) return <img src={preview} alt="" onError={() => setFailed(preview)} className="size-9 rounded-md object-cover" />;
     const Icon = reference.kind === "audio" ? Music2 : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
     return (
@@ -302,7 +302,7 @@ function createReferenceChip(reference: CanvasResourceReference, theme: (typeof 
         wrapper.setAttribute("type", "button");
         wrapper.setAttribute("aria-label", `预览${reference.label}`);
         wrapper.className = "mx-px inline-flex size-6 cursor-pointer items-center justify-center overflow-hidden rounded align-middle";
-        const preview = previewUrlFor(reference.storageKey);
+        const preview = previewUrlFor(reference.storageKey, reference.sourceUrl);
         if (preview) {
             const image = document.createElement("img");
             image.src = preview;

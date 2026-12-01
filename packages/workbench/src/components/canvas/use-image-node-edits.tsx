@@ -132,7 +132,7 @@ export function useImageNodeEdits(session: CanvasSession, setDialogNodeId: Dispa
             const metadata = (resource.storageKey ? resource.storageKey === node.metadata?.storageKey : resource.url === node.metadata?.content) ? node.metadata : undefined;
             const record: EditorRecord = {
                 id: nanoid(), nodeId: node.id, tool, scope, controller, sourceUrl: resource.url, storageKey: resource.storageKey, loadingPreview: false,
-                dataUrl: previewUrlFor(resource.storageKey),
+                dataUrl: previewUrlFor(resource.storageKey, resource.url),
                 image: metadata?.naturalWidth && metadata.naturalHeight ? { width: metadata.naturalWidth, height: metadata.naturalHeight } : null,
                 release: () => { unsubscribe(); releaseTarget(); unsubscribeRegistry(); scope.signal.removeEventListener("abort", abort); },
             };

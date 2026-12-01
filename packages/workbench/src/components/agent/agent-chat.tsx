@@ -10,7 +10,7 @@ import { Message, MessageContent, MessageResponse } from "@workbench/components/
 import { Shimmer } from "@workbench/components/ai-elements/shimmer";
 import { Tool, ToolHeader } from "@workbench/components/ai-elements/tool";
 
-import { ModelPicker } from "@workbench/components/model-picker";
+import { CiyuanModelPicker } from "@workbench/ciyuan/model-picker";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { getAgentUsage } from "@workbench/lib/agent/agent-chat-usage";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
@@ -173,7 +173,7 @@ export function AgentChat() {
                         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(event) => { void addImages(Array.from(event.target.files!)); event.target.value = ""; }} />
                         <Button type="button" variant="ghost" size="icon-sm" className="agent-panel-action" aria-label="添加参考图" title="添加参考图，也可粘贴或拖入" disabled={busy || threadLocked || adding || !ready || storageError} onClick={() => fileRef.current?.click()}><ImagePlus className="size-4" /></Button>
                         <AgentChatSettings />
-                        <div className="min-w-0 flex-1"><ModelPicker config={config} capability="text" value={config.textModel} onChange={(model) => updateConfig("textModel", model)} className="!min-w-0 !border-0 !px-1 !shadow-none" /></div>
+                        <div className="min-w-0 flex-1"><CiyuanModelPicker config={config} capability="text" value={config.textModel} onChange={(model) => updateConfig("textModel", model)} pricingContext={{ showTriggerPrice: false, showDropdownPrice: false }} className="!min-w-0 !border-0 !px-1 !shadow-none" /></div>
                         <Button key={actionKey} type="button" variant="ghost" size="icon-sm" className="agent-panel-action" aria-label={saving ? "取消发送" : localRun ? "停止回复" : saveError && pending.current ? "重试发送" : "发送消息"} disabled={!localRun && (busy || (!prompt && !images.length) || adding || !ready || threadLocked)} onClick={localRun ? () => {
                             const history = useAgentChatStore.getState();
                             if (history.run === localRun && history.activeThreadIds[projectId] === threadId && useAgentStore.getState().canvasContext?.snapshot.projectId === projectId) localRun.controller.abort();

@@ -61,7 +61,7 @@ export function ImageContent({ ctx }: CanvasNodeContentProps) {
     const isBatchRoot = batchCount > 1;
     const primaryImageId = node.metadata?.primaryImageId || images[0]?.id;
     const primaryImage = images.find((image) => image.id === primaryImageId);
-    const primarySource = hasImage ? previewUrlFor(resource.storageKey) : undefined;
+    const primarySource = hasImage ? previewUrlFor(resource.storageKey, resource.url) : undefined;
 
     let content;
     if (!isBatchRoot && node.metadata?.status === "loading") content = (
@@ -152,7 +152,7 @@ function ExpandedImageCard({ node, image, index, scope, onView, onSetPrimary, on
     const row = Math.floor(slot / columns);
     const x = column * (node.width + 18);
     const y = (row - rows + 1) * (node.height + 18);
-    const source = hasImage ? previewUrlFor(resource.storageKey) : undefined;
+    const source = hasImage ? previewUrlFor(resource.storageKey, resource.url) : undefined;
 
     return (
         <div

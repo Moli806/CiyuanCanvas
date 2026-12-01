@@ -17,7 +17,7 @@ export function CanvasHoverPreview({ node, size }: { node: ReadonlyCanvasNode | 
     // 收起时保留最后的画面，让原有透明度与缩放动画完整结束。
     if (media) {
         const previewSize = fitNodeSize(media.metadata?.naturalWidth || media.width, media.metadata?.naturalHeight || media.height, size.width * 0.9, size.height * 0.9);
-        retainedPreviewRef.current = { video: media.type === CanvasNodeType.Video, src: media.type === CanvasNodeType.Image ? previewUrlFor(media.metadata?.storageKey) : undefined, title: media.title, ...previewSize };
+        retainedPreviewRef.current = { video: media.type === CanvasNodeType.Video, src: media.type === CanvasNodeType.Image ? previewUrlFor(media.metadata?.storageKey, media.metadata?.content) : undefined, title: media.title, ...previewSize };
     }
     const retained = retainedPreviewRef.current;
     const Placeholder = retained?.video ? Video : ImageIcon;

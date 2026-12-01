@@ -15,6 +15,7 @@ export type UploadedImage = {
 };
 
 const previewUrls = new Map<string, string>();
+const missingPreviewKeys = new Set<string>();
 const previewListeners = new Set<() => void>();
 let previewRevision = 0;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
@@ -28,9 +29,12 @@ type ImageReadOptions = { signal?: AbortSignal };
 export async function readImageBlob(storageKey: string | undefined, url: string | undefined, options?: ImageReadOptions): Promise<Blob> {
     throwIfAborted(options?.signal);
     if (!storageKey && !url) throw new PluginError("PLUGIN_NOT_FOUND");
-    let blob: Blob | null;
-    try { blob = storageKey ? await storage.images.getItem<Blob>(storageKey) : await fetchImageBlob(url!, options); }
-    finally { throwIfAborted(options?.signal); }
+    let blob: Blob | null = null;
+    try {
+        if (storageKey) blob = await storage.images.getItem<Blob>(storageKey);
+        throwIfAborted(options?.signal);
+        if (!blob && url) blob = await fetchImageBlob(url, options);
+    } finally { throwIfAborted(options?.signal); }
     if (!blob) throw new PluginError("PLUGIN_NOT_FOUND");
     return blob;
 }
@@ -154,8 +158,17 @@ export async function getImageBlob(storageKey: string) {
     return storage.images.getItem<Blob>(storageKey);
 }
 
-export function previewUrlFor(storageKey?: string) {
-    return storageKey ? previewUrls.get(storageKey) : undefined;
+export function previewUrlFor(storageKey?: string, fallbackUrl?: string) {
+    const cached = storageKey ? previewUrls.get(storageKey) : undefined;
+    if (cached) return cached;
+    if (fallbackUrl && (!storageKey || missingPreviewKeys.has(storageKey))) {
+        return /^(data|blob):/i.test(fallbackUrl) ? fallbackUrl : network.url(fallbackUrl);
+    }
+    return undefined;
+}
+
+export function hasNoLocalPreview(storageKey?: string) {
+    return !storageKey || missingPreviewKeys.has(storageKey);
 }
 
 // 缩略图加载完成时通知展示界面。
@@ -181,9 +194,17 @@ export async function loadImagePreview(storageKey?: string) {
     if (!preview) {
         const original = await storage.images.getItem<Blob>(storageKey);
         preview = original && await createImageThumbnail(original).catch(() => undefined) || null;
-        if (!preview) return undefined;
+        if (!preview) {
+            if (!missingPreviewKeys.has(storageKey)) {
+                missingPreviewKeys.add(storageKey);
+                previewRevision += 1;
+                previewListeners.forEach((listener) => listener());
+            }
+            return undefined;
+        }
         await storage.previews.setItem(storageKey, preview);
     }
+    missingPreviewKeys.delete(storageKey);
     const url = previewUrls.get(storageKey) ?? URL.createObjectURL(preview);
     previewUrls.set(storageKey, url);
     previewRevision += 1;

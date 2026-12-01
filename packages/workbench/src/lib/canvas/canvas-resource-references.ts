@@ -81,7 +81,7 @@ function labelResourceNodes(nodes: readonly ReadonlyCanvasNode[], active: boolea
                 kind,
                 label,
                 title: node.title || label,
-                previewUrl: kind === "image" ? previewUrlFor(resource.storageKey) : undefined,
+                previewUrl: kind === "image" ? previewUrlFor(resource.storageKey, resource.url) : undefined,
                 sourceUrl: resource.url,
                 storageKey: resource.storageKey,
                 signal: resource.signal,

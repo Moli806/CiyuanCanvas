@@ -5,7 +5,7 @@ import { Play, X } from "lucide-react";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { readMediaBlob } from "@workbench/services/file-storage";
-import { getImagePreviewRevision, loadImagePreview, previewUrlFor, subscribeImagePreviews } from "@workbench/services/image-storage";
+import { getImagePreviewRevision, hasNoLocalPreview, loadImagePreview, previewUrlFor, subscribeImagePreviews } from "@workbench/services/image-storage";
 import { network } from "@workbench/services/network/runtime";
 
 type Source = { kind: "video" | "audio"; storageKey?: string; url?: string; signal?: AbortSignal };
@@ -31,7 +31,7 @@ export function MediaPlayer({ source, read, canvas, className }: { source: Sourc
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const poster = kind === "video" ? previewUrlFor(storageKey) : undefined;
     // 浏览器无法下载保存的外链视频没有封面图，直接让视频元素加载开头画面作为封面。
-    const remotePoster = kind === "video" && !storageKey && url ? network.url(url) : undefined;
+    const remotePoster = kind === "video" && url && hasNoLocalPreview(storageKey) && !poster ? network.url(url) : undefined;
     useEffect(() => { if (kind === "video") void loadImagePreview(storageKey); }, [kind, storageKey]);
     useLayoutEffect(() => {
         setPhase("idle");

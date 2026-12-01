@@ -301,7 +301,7 @@ function ReferencePreview({ reference }: { reference: CanvasResourceReference })
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const [failed, setFailed] = useState<string>();
     useEffect(() => { if (reference.kind === "image") void loadImagePreview(reference.storageKey); }, [reference.kind, reference.storageKey]);
-    const preview = reference.kind === "image" ? previewUrlFor(reference.storageKey) : undefined;
+    const preview = reference.kind === "image" ? previewUrlFor(reference.storageKey, reference.sourceUrl) : undefined;
     if (preview && preview !== failed) return <img src={preview} alt="" onError={() => setFailed(preview)} className="size-9 rounded-md object-cover" />;
     const Icon = reference.kind === "audio" ? Music2 : reference.kind === "video" ? Video : reference.kind === "image" ? ImageIcon : FileText;
     return (
