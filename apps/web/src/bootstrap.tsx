@@ -4,21 +4,22 @@ import "@infinite-canvas/workbench/styles/app.css";
 import { RouterProvider } from "react-router-dom";
 
 import { AppProviders } from "@infinite-canvas/workbench/components/layout/app-providers";
+import { CiyuanGate } from "@infinite-canvas/workbench/ciyuan/gate";
 
-import { initAnalytics } from "@/lib/analytics";
 import { router } from "./router";
 
 import { NavigationContext } from "@infinite-canvas/workbench/constant/navigation-tools";
 import { navigationTools } from "./navigation";
 
-initAnalytics();
 document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
 createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
         <NavigationContext.Provider value={navigationTools}>
             <AppProviders>
-                <RouterProvider router={router} />
+                <CiyuanGate>
+                    <RouterProvider router={router} />
+                </CiyuanGate>
             </AppProviders>
         </NavigationContext.Provider>
     </React.StrictMode>,

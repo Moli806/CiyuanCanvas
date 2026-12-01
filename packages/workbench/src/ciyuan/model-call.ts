@@ -1,0 +1,639 @@
+import { nanoid } from "nanoid";
+import type { ModelMediaInput } from "@infinite-canvas/shared/model-http";
+import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import type { AudioModelRequest, ImageModelRequest, ModelExecutionConfig, TextAgentProtocol, TextModelRequest, VideoModelRequest, VideoTaskQuery } from "@infinite-canvas/shared/model-execution";
+import { inferMediaRatio, inferMediaScale, inferVideoRatio } from "@workbench/lib/media-size";
+import { readMediaBlob, mediaBlobMetadata } from "@workbench/services/file-storage";
+import { blobToDataUrl, imageToDataUrl, readImageBlob } from "@workbench/services/image-storage";
+import { observeModels } from "@workbench/services/api/models/observe";
+import type { ModelAdapter, ModelRequestOptions, VideoGenerationTaskState, VideoTaskSubmission } from "@workbench/services/api/models/types";
+import { getCiyuanModel, imageTransport, uploadCanvasAsset, usesSourceVideoDuration } from "./catalog";
+import { CiyuanUnauthorizedError, ciyuanSessionFetch, readApiMessage, resolveCiyuanRequestTarget, sessionRequest } from "./session";
+
+const IMAGE_QUALITY_VALUES = ["low", "medium", "high", "xhigh", "max"];
+const IMAGE_OUTPUT_FORMAT = "png";
+const VIDEO_REFERENCE_MAX_EDGE = 2048;
+const VIDEO_REFERENCE_JPEG_QUALITY = 0.85;
+const VIDEO_REFERENCE_PASSTHROUGH_BYTES = 1.5 * 1024 * 1024;
+const ALLOWED_UPLOAD_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mov", "mp3", "wav", "m4a", "ogg"]);
+const UPLOAD_MIME_EXTENSIONS: Record<string, string> = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "video/quicktime": "mov",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/m4a": "m4a",
+    "audio/ogg": "ogg",
+    "application/ogg": "ogg",
+};
+
+type ImageApiResponse = {
+    data?: Array<Record<string, unknown>>;
+    images?: Array<Record<string, unknown>>;
+    results?: Array<Record<string, unknown>>;
+    error?: { message?: string } | string;
+    code?: number;
+    msg?: string;
+    message?: string;
+};
+
+type ChatCompletionPayload = {
+    choices?: Array<{
+        delta?: { content?: unknown };
+        message?: { content?: unknown };
+    }>;
+    error?: { message?: string };
+    message?: string;
+};
+
+function readStatusError(status: number, fallback: string) {
+    if (status === 401 || status === 403) return "鉴权失败，请重新登录后重试";
+    if (status === 429) return "请求被限流或额度不足，请稍后重试";
+    if (status === 404) return "接口地址不存在（404）";
+    if (status === 502) return "网关错误（502），接口服务暂时不可用，请稍后重试";
+    if (status === 503) return "服务繁忙（503），请稍后重试";
+    return status ? `请求失败（HTTP ${status}）` : fallback;
+}
+
+async function readErrorResponse(response: Response, fallback: string): Promise<string> {
+    const contentType = response.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+        const payload = await response.json().catch(() => null);
+        const msg = readApiMessage(payload);
+        if (msg) return msg;
+    } else {
+        const text = await response.text().catch(() => "");
+        if (text) {
+            try {
+                const msg = readApiMessage(JSON.parse(text));
+                if (msg) return msg;
+            } catch {
+                if (!/^\s*</.test(text)) return text.slice(0, 200);
+            }
+        }
+    }
+    return readStatusError(response.status, fallback);
+}
+
+function unwrapPayload<T>(payload: unknown): T {
+    if (payload && typeof payload === "object" && "code" in payload) {
+        const record = payload as { code?: unknown; data?: unknown };
+        const code = record.code;
+        if (code !== undefined && code !== null && code !== 200 && code !== "200" && code !== 0 && code !== "0") {
+            throw new Error(readApiMessage(payload) || "请求失败");
+        }
+        if (record.data === undefined || record.data === null) {
+            throw new Error(readApiMessage(payload) || "接口没有返回数据");
+        }
+        return record.data as T;
+    }
+    return payload as T;
+}
+
+async function ciyuanPost<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    const response = await sessionRequest(`/v1${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+    });
+    if (response.status === 401 || response.status === 403) throw new CiyuanUnauthorizedError();
+    if (!response.ok) throw new Error(await readErrorResponse(response, "请求失败"));
+    const payload = await response.json().catch(() => null);
+    return unwrapPayload<T>(payload);
+}
+
+async function ciyuanGet<T>(path: string, signal?: AbortSignal): Promise<T> {
+    const response = await sessionRequest(`/v1${path}`, { method: "GET", signal });
+    if (response.status === 401 || response.status === 403) throw new CiyuanUnauthorizedError();
+    if (!response.ok) throw new Error(await readErrorResponse(response, "请求失败"));
+    const payload = await response.json().catch(() => null);
+    return unwrapPayload<T>(payload);
+}
+
+async function ciyuanGetBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+    const response = await sessionRequest(`/v1${path}`, { method: "GET", signal });
+    if (response.status === 401 || response.status === 403) throw new CiyuanUnauthorizedError();
+    if (!response.ok) throw new Error(await readErrorResponse(response, "下载生成结果失败"));
+    const blob = await response.blob();
+    if (blob.type.includes("json")) {
+        let message = "下载生成结果失败";
+        try {
+            message = readApiMessage(JSON.parse(await blob.text())) || message;
+        } catch {
+            // 非 JSON 错误体保留默认提示。
+        }
+        throw new Error(message);
+    }
+    return blob;
+}
+
+function delay(ms: number, signal?: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+        }
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener(
+            "abort",
+            () => {
+                clearTimeout(timer);
+                reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true },
+        );
+    });
+}
+
+async function waitCiyuanTask(taskId: string, signal?: AbortSignal) {
+    const deadline = Date.now() + 20 * 60 * 1000;
+    for (;;) {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        const state = await ciyuanGet<{ state?: string; error?: string }>(`/media/status/${encodeURIComponent(taskId)}`, signal);
+        if (state.state === "failed") throw new Error(state.error || "图片生成失败");
+        if (state.state === "success") return;
+        if (Date.now() >= deadline) throw new Error(`任务 ${taskId} 等待超时，请勿重复提交`);
+        await delay(3000, signal);
+    }
+}
+
+function bananaRatio(sizeInput: string) {
+    const ratio = inferMediaRatio(sizeInput, "1:1");
+    if (ratio === "auto") return "1:1";
+    if (ratio === "21:9") return "16:9";
+    if (ratio === "9:21") return "9:16";
+    return ratio;
+}
+
+function bananaSize(sizeInput: string, resolution?: string) {
+    const scale = resolution ? resolution.trim().toLowerCase() : inferMediaScale(sizeInput);
+    if (scale === "1k") return "1K";
+    if (scale === "2k") return "2K";
+    if (scale === "4k") return "4K";
+    return undefined;
+}
+
+function normalizeQuality(quality: string | undefined) {
+    const value = (quality || "").trim().toLowerCase();
+    return IMAGE_QUALITY_VALUES.includes(value) ? value : undefined;
+}
+
+function normalizeBackground(background: string | undefined) {
+    return background?.trim().toLowerCase() === "transparent" ? "transparent" : undefined;
+}
+
+function openAIImageParams(model: string, options: ImageModelRequest["options"], count: number) {
+    const spec = getCiyuanModel(model)?.image;
+    const params: Record<string, string | number> = {};
+    if (!spec || (spec.max_count ?? 1) > 1) params.n = Math.min(count, spec?.max_count ?? count);
+    const quality = normalizeQuality(options.quality);
+    if (quality && (!spec || spec.qualities?.includes(quality))) params.quality = quality;
+    if ((!spec || spec.ratios?.length || spec.resolutions?.length) && options.size) {
+        params.size = options.size;
+    }
+    const background = normalizeBackground(options.background);
+    if (background && (!spec || spec.supports_background)) params.background = background;
+    if (/^gpt-image-2\.[56]-(flare|sunburst)$/.test(model) || model === "grok-imagine-image-2.0") {
+        params.output_format = IMAGE_OUTPUT_FORMAT;
+        if (model === "grok-imagine-image-2.0") params.response_format = "b64_json";
+    }
+    return params;
+}
+
+function parseImagePayload(payload: ImageApiResponse): string[] {
+    if (typeof payload.code === "number" && payload.code !== 0) {
+        throw new Error(readApiMessage(payload) || "请求失败");
+    }
+    const list = payload.data || payload.images || payload.results || [];
+    const urls = list
+        .map((item) => {
+            if (typeof item.b64_json === "string" && item.b64_json) return `data:image/png;base64,${item.b64_json}`;
+            if (typeof item.url === "string" && item.url) return item.url;
+            return null;
+        })
+        .filter((value): value is string => Boolean(value));
+    if (!urls.length) {
+        const rawKeys = Object.keys(payload).filter((k) => k !== "code" && k !== "msg" && k !== "error" && k !== "message");
+        throw new Error(rawKeys.length ? `接口返回了未知格式的数据（字段：${rawKeys.join(", ")}）` : "接口没有返回图片，请检查提示词是否触发安全审核或模型是否支持该操作");
+    }
+    return urls;
+}
+
+async function generateMediaTaskImages(request: ImageModelRequest, signal?: AbortSignal): Promise<string[]> {
+    const model = request.call.model;
+    const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(request.options.count)) || 1)));
+    if (model === "banana-2.1" && request.images.length > 14) {
+        throw new Error("banana-2.1 最多支持 14 张参考图");
+    }
+    const refs = await Promise.all(request.images.map((image) => imageToDataUrl(image, { signal })));
+    const spec = getCiyuanModel(model)?.image;
+    const sizeInput = request.options.size || request.options.ratio || "1:1";
+    const selectedRatio = inferMediaRatio(request.options.ratio || sizeInput, "1:1");
+    const scale = request.options.resolution ? request.options.resolution.trim().toLowerCase() : inferMediaScale(sizeInput);
+    const ratio = model === "banana-2.1" ? bananaRatio(sizeInput) : spec?.ratios?.find((item) => item === selectedRatio);
+    const imageSize = model === "banana-2.1" ? bananaSize(sizeInput, request.options.resolution) : spec?.resolutions?.find((item) => item === scale && item !== "auto")?.toUpperCase();
+    const results: string[] = [];
+
+    for (let index = 0; index < count; index += 1) {
+        const params: Record<string, unknown> = {};
+        if (ratio) params.aspect_ratio = ratio;
+        if (imageSize) params.image_size = imageSize;
+        if (refs.length) params.images = refs;
+        const body = Object.keys(params).length ? { model, prompt: request.prompt, params } : { model, prompt: request.prompt };
+        const created = await ciyuanPost<{ task_id?: string | number }>("/media/generate", body, signal);
+        if (!created?.task_id) throw new Error("图片接口没有返回任务 ID");
+        const taskId = String(created.task_id);
+        await waitCiyuanTask(taskId, signal);
+        const blob = await ciyuanGetBlob(`/tasks/${encodeURIComponent(taskId)}/artifacts/image/content`, signal);
+        results.push(await blobToDataUrl(blob));
+    }
+    return results;
+}
+
+async function generateOpenAIImages(request: ImageModelRequest, signal?: AbortSignal): Promise<string[]> {
+    const model = request.call.model;
+    const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(request.options.count)) || 1)));
+    const params = openAIImageParams(model, request.options, count);
+    // TODO(阶段D): 接入 image-attempts 重放追踪与服务端生成结果 serverUrl 映射。
+    const requestId = `img_${nanoid(20)}`;
+
+    let response: Response;
+    if (request.images.length) {
+        const formData = new FormData();
+        formData.set("model", model);
+        formData.set("prompt", request.prompt);
+        for (const [key, value] of Object.entries(params)) formData.set(key, String(value));
+        const files = await Promise.all(request.images.map(async (image, idx) => {
+            const blob = await readImageBlob(image.storageKey, image.url, { signal });
+            const ext = cleanUploadMime(blob.type).split("/")[1] || "png";
+            return new File([blob], `ref-${idx + 1}.${ext === "jpeg" ? "jpg" : ext}`, { type: blob.type || "image/png" });
+        }));
+        const field = files.length > 1 ? "image[]" : "image";
+        for (const file of files) formData.append(field, file);
+        response = await sessionRequest("/v1/images/edits", {
+            method: "POST",
+            headers: { "X-Ciyuan-Request-Id": requestId },
+            body: formData,
+            signal,
+        });
+    } else {
+        response = await sessionRequest("/v1/images/generations", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Ciyuan-Request-Id": requestId },
+            body: JSON.stringify({ model, prompt: request.prompt, ...params }),
+            signal,
+        });
+    }
+    if (response.status === 401 || response.status === 403) throw new CiyuanUnauthorizedError();
+    if (!response.ok) throw new Error(await readErrorResponse(response, "请求失败"));
+    const payload = (await response.json().catch(() => null)) as ImageApiResponse | null;
+    if (!payload) throw new Error("接口没有返回图片");
+    return parseImagePayload(payload);
+}
+
+function cleanUploadMime(mime?: string) {
+    return (mime || "").split(";")[0].trim().toLowerCase();
+}
+
+function resolveUploadFileName(rawName: string | undefined, mimeType: string | undefined, fallbackName: string): string {
+    const cleanedName = (rawName || "").split(/[\\/]/).pop()?.trim() || "";
+    const extMatch = cleanedName.match(/^(.*)\.([a-zA-Z0-9]+)$/);
+    const existingExt = extMatch?.[2]?.toLowerCase() || "";
+    if (existingExt && ALLOWED_UPLOAD_EXTENSIONS.has(existingExt)) {
+        const normalizedExt = existingExt === "jpeg" ? "jpg" : existingExt;
+        const stem = extMatch?.[1]?.trim() || fallbackName.replace(/\.[^.]+$/, "") || "ref";
+        return `${stem}.${normalizedExt}`;
+    }
+    const inferredExt = UPLOAD_MIME_EXTENSIONS[cleanUploadMime(mimeType)];
+    if (inferredExt) {
+        const stem = (extMatch ? extMatch[1] : cleanedName).trim() || fallbackName.replace(/\.[^.]+$/, "") || "ref";
+        return `${stem}.${inferredExt}`;
+    }
+    return fallbackName;
+}
+
+function replaceFileExtension(fileName: string, nextExt: string): string {
+    const stem = fileName.replace(/\.[^.]+$/, "").trim() || "ref";
+    return `${stem}.${nextExt}`;
+}
+
+function hasTransparentPixel(pixels: Uint8ClampedArray) {
+    for (let index = 3; index < pixels.length; index += 4) {
+        if (pixels[index] !== 255) return true;
+    }
+    return false;
+}
+
+/** 超过 1.5MB 时把视频参考图缩到最长边 2048px，跳过 GIF/WebP 动图，有透明通道用 PNG，否则 JPEG q85。 */
+async function shrinkVideoReferenceBlob(original: Blob, signal?: AbortSignal): Promise<{ blob: Blob; name: string }> {
+    signal?.throwIfAborted();
+    const mime = cleanUploadMime(original.type);
+    const fallbackFileName = resolveUploadFileName(undefined, mime, "ref.png");
+    if (original.size <= VIDEO_REFERENCE_PASSTHROUGH_BYTES || mime === "image/gif" || mime === "image/webp" || typeof createImageBitmap !== "function") {
+        return { blob: original, name: fallbackFileName };
+    }
+    let bitmap: ImageBitmap | null = null;
+    try {
+        bitmap = await createImageBitmap(original);
+        signal?.throwIfAborted();
+        const scale = Math.min(1, VIDEO_REFERENCE_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+        const width = Math.max(1, Math.round(bitmap.width * scale));
+        const height = Math.max(1, Math.round(bitmap.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d");
+        if (!context) return { blob: original, name: fallbackFileName };
+        context.drawImage(bitmap, 0, 0, width, height);
+        bitmap.close();
+        bitmap = null;
+        const transparent = hasTransparentPixel(context.getImageData(0, 0, width, height).data);
+        const type = transparent ? "image/png" : "image/jpeg";
+        const encoded = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, VIDEO_REFERENCE_JPEG_QUALITY));
+        signal?.throwIfAborted();
+        if (!encoded || encoded.size >= original.size) return { blob: original, name: fallbackFileName };
+        return { blob: encoded, name: replaceFileExtension(fallbackFileName, transparent ? "png" : "jpg") };
+    } catch (error) {
+        if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+        return { blob: original, name: fallbackFileName };
+    } finally {
+        bitmap?.close();
+    }
+}
+
+async function uploadVideoRefImage(media: ModelMediaInput, signal?: AbortSignal) {
+    const original = await readImageBlob(media.storageKey, media.url, { signal });
+    const { blob, name } = await shrinkVideoReferenceBlob(original, signal);
+    return uploadCanvasAsset(blob, name, signal, "upload");
+}
+
+async function uploadVideoRefMedia(media: ModelMediaInput, fallbackName: string, signal?: AbortSignal) {
+    const blob = await readMediaBlob(media.storageKey, media.url, { signal });
+    const name = resolveUploadFileName(undefined, blob.type, fallbackName);
+    const [url, meta] = await Promise.all([
+        uploadCanvasAsset(blob, name, signal, "upload"),
+        mediaBlobMetadata(blob, signal).catch(() => ({} as { durationMs?: number })),
+    ]);
+    return { url, durationMs: meta.durationMs };
+}
+
+function normalizeVideoResolution(value: string) {
+    const raw = String(value || "").trim().toLowerCase();
+    if (raw === "low") return "480p";
+    if (raw === "auto" || raw === "high" || raw === "medium") return "720p";
+    const number = raw.replace(/p$/i, "");
+    if (/^\d+k$/.test(number)) return number;
+    return /^\d+$/.test(number) ? `${number}p` : "720p";
+}
+
+function chatContentText(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+        return content.map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : "")).join("");
+    }
+    return "";
+}
+
+function chatCompletionText(payload: ChatCompletionPayload | null) {
+    return chatContentText(payload?.choices?.[0]?.message?.content);
+}
+
+export function createCiyuanModels(): ModelAdapter {
+    return observeModels({
+        async fetchText(_config: ModelExecutionConfig, _protocol: TextAgentProtocol, url: string, init?: RequestInit) {
+            const { href, sameOrigin } = resolveCiyuanRequestTarget(url);
+            if (!sameOrigin) throw new Error("词元文本请求仅支持站内接口");
+            const parsed = new URL(href);
+            const target = /\/chat\/completions$/i.test(parsed.pathname) ? `${parsed.origin}/pg/chat/completions` : href;
+            try {
+                return await ciyuanSessionFetch(target, init);
+            } catch (error) {
+                if (init?.signal?.aborted) throw error;
+                throw new Error("TEXT_NETWORK_FAILED", { cause: error });
+            }
+        },
+
+        async generateImages(request: ImageModelRequest, options?: ModelRequestOptions): Promise<string[]> {
+            const model = request.call.model;
+            if (request.images.length && getCiyuanModel(model)?.image?.supports_edit === false) {
+                throw new Error("该模型不支持参考图编辑");
+            }
+            if (imageTransport(model) === "media-task") {
+                return generateMediaTaskImages(request, options?.signal);
+            }
+            return generateOpenAIImages(request, options?.signal);
+        },
+
+        async generateText(request: TextModelRequest, options): Promise<string> {
+            const signal = options.signal;
+            const resolvedMessages = await Promise.all(request.messages.map(async (message) => {
+                if (typeof message.content === "string") return message;
+                const parts = await Promise.all(message.content.map(async (part) => {
+                    if (part.type !== "image_url") return part;
+                    const dataUrl = await imageToDataUrl(part.image_url, { signal });
+                    return { type: "image_url" as const, image_url: { url: dataUrl } };
+                }));
+                return { ...message, content: parts };
+            }));
+
+            const response = await ciyuanSessionFetch("/pg/chat/completions", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+                body: JSON.stringify({ model: request.call.model, messages: resolvedMessages, stream: true }),
+                signal,
+            });
+            if (response.status === 401 || response.status === 403) throw new CiyuanUnauthorizedError();
+            if (!response.ok) throw new Error(await readErrorResponse(response, "文本请求失败"));
+
+            const contentType = response.headers.get("content-type") || "";
+            if (contentType.includes("application/json")) {
+                const payload = (await response.json().catch(() => null)) as ChatCompletionPayload | null;
+                const text = chatCompletionText(payload);
+                if (text) options.onEvent({ type: "text", text });
+                return text;
+            }
+
+            let buffer = "";
+            let content = "";
+            let sawDelta = false;
+            const consume = (block: string) => {
+                for (const line of block.split(/\r?\n/)) {
+                    if (!line.startsWith("data:")) continue;
+                    const data = line.slice(5).trim();
+                    if (!data || data === "[DONE]") continue;
+                    let payload: ChatCompletionPayload;
+                    try {
+                        payload = JSON.parse(data) as ChatCompletionPayload;
+                    } catch {
+                        continue;
+                    }
+                    const deltaText = chatContentText(payload.choices?.[0]?.delta?.content);
+                    if (deltaText) {
+                        sawDelta = true;
+                        content += deltaText;
+                        options.onEvent({ type: "text", text: content });
+                        continue;
+                    }
+                    if (sawDelta) continue;
+                    const messageText = chatContentText(payload.choices?.[0]?.message?.content);
+                    if (messageText) {
+                        content = messageText.startsWith(content) ? messageText : content + messageText;
+                        options.onEvent({ type: "text", text: content });
+                    }
+                }
+            };
+
+            let rawFallback = "";
+            if (response.body && typeof response.body.getReader === "function") {
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                for (;;) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const blocks = buffer.split(/\r?\n\r?\n/);
+                    buffer = blocks.pop() || "";
+                    blocks.forEach(consume);
+                }
+                buffer += decoder.decode();
+                rawFallback = buffer;
+            } else {
+                buffer = await response.text();
+                rawFallback = buffer;
+                const blocks = buffer.split(/\r?\n\r?\n/);
+                buffer = blocks.pop() || "";
+                blocks.forEach(consume);
+            }
+            if (buffer.trim()) consume(buffer);
+            if (!content && rawFallback) {
+                try {
+                    const fallback = chatCompletionText(JSON.parse(rawFallback) as ChatCompletionPayload);
+                    if (fallback) {
+                        content = fallback;
+                        options.onEvent({ type: "text", text: content });
+                    }
+                } catch {
+                    // 非 JSON 兜底体忽略。
+                }
+            }
+            return content;
+        },
+
+        async generateAudio(_request: AudioModelRequest): Promise<Blob | string> {
+            throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+        },
+
+        async createVideoTask(request: VideoModelRequest, options?: ModelRequestOptions): Promise<VideoTaskSubmission> {
+            const signal = options?.signal;
+            const model = request.call.model;
+            const entry = getCiyuanModel(model);
+            const spec = entry?.video;
+            if (!spec || (entry.transport && entry.transport !== "media-task")) {
+                throw new Error(`词元画布未开放该视频模型：${model}`);
+            }
+            if (spec.spec_required) throw new Error(`${model} 待补充画布规格`);
+
+            const references = request.images;
+            const videos = request.videos || [];
+            const audios = request.audios || [];
+            if (references.length < (spec.min_images ?? 0)) throw new Error(`${model} 至少需要 ${spec.min_images} 张参考图`);
+            const minVideos = spec.min_videos ?? (usesSourceVideoDuration(spec) ? 1 : 0);
+            if (videos.length < minVideos) throw new Error(`${model} 至少需要 ${minVideos} 个参考视频`);
+            if (references.length > spec.max_images) throw new Error(`${model} 最多支持 ${spec.max_images} 张参考图`);
+            if (videos.length > spec.max_videos) throw new Error(`${model} 最多支持 ${spec.max_videos} 个参考视频`);
+            if (audios.length > spec.max_audios) throw new Error(`${model} 最多支持 ${spec.max_audios} 个参考音乐`);
+
+            if (spec.prompt_only) {
+                if (!request.prompt.trim()) throw new Error("请输入视频提示词");
+                const created = await ciyuanPost<{ task_id?: string | number }>("/media/generate", { model, prompt: request.prompt }, signal);
+                if (!created?.task_id) throw new Error("视频接口没有返回任务 ID");
+                return { id: String(created.task_id) };
+            }
+
+            if (spec.max_total_refs && references.length + videos.length + audios.length > spec.max_total_refs) {
+                throw new Error(`${model} 的参考素材合计最多 ${spec.max_total_refs} 个`);
+            }
+            const videoMode = request.options.mode;
+            if (!spec.frames && videoMode === "frames" && references.length > 1) {
+                throw new Error(`${model} 不支持首尾帧模式，请切换到全能参考模式`);
+            }
+            if (spec.frames && videoMode === "frames" && references.length !== 2) {
+                throw new Error("首尾帧模式需要上传 2 张参考图（首帧和尾帧）");
+            }
+            if (spec.frames && videoMode === "frames" && (videos.length || audios.length)) {
+                throw new Error("首尾帧模式不支持参考视频或参考音乐");
+            }
+
+            const maxSeconds = /^omini-/i.test(model) && spec.frames && videoMode === "frames" ? Math.min(10, spec.max_seconds) : spec.max_seconds;
+            const minSeconds = Math.max(1, Math.round(spec.min_seconds));
+
+            const uploadedImages = references.length ? await Promise.all(references.map((item) => uploadVideoRefImage(item, signal))) : [];
+            const uploadedVideos = videos.length ? await Promise.all(videos.map((item) => uploadVideoRefMedia(item, "ref.mp4", signal))) : [];
+            const uploadedAudios = audios.length ? await Promise.all(audios.map((item) => uploadVideoRefMedia(item, "ref.mp3", signal))) : [];
+
+            let duration: number;
+            if (usesSourceVideoDuration(spec)) {
+                const rawSeconds = (uploadedVideos[0]?.durationMs ?? 0) / 1000;
+                if (!Number.isFinite(rawSeconds) || rawSeconds <= 0 || rawSeconds > maxSeconds) {
+                    throw new Error(`${model} 时长需为 ${minSeconds}-${maxSeconds} 秒`);
+                }
+                duration = Math.min(maxSeconds, Math.max(minSeconds, Math.round(rawSeconds)));
+            } else {
+                const rawConfigSeconds = Number(request.options.seconds);
+                duration = Number.isFinite(rawConfigSeconds) && rawConfigSeconds > 0 ? Math.round(rawConfigSeconds) : 6;
+                if (!Number.isInteger(duration) || duration < minSeconds || duration > maxSeconds) {
+                    throw new Error(`${model} 时长需为 ${minSeconds}-${maxSeconds} 秒`);
+                }
+            }
+
+            const requested = normalizeVideoResolution(request.options.resolution);
+            const resolution = spec.resolutions.includes(requested) ? requested : spec.default_resolution;
+            const params: Record<string, unknown> = { duration };
+            if (resolution) params.resolution = resolution;
+            if (spec.frames && videoMode === "frames" && uploadedImages.length === 2) {
+                params.first_frame_url = uploadedImages[0];
+                params.last_frame_url = uploadedImages[1];
+            } else if (uploadedImages.length) {
+                params.images = uploadedImages;
+            }
+            if (uploadedVideos.length) {
+                params.video_url = uploadedVideos.map((item) => item.url);
+                if (spec.needs_video_durations) {
+                    const durations = uploadedVideos.map((item) => Math.ceil((item.durationMs || 0) / 1000));
+                    if (durations.some((value) => value <= 0)) throw new Error("无法读取参考视频时长，请重新选择视频");
+                    params.video_durations = durations;
+                }
+            }
+            if (uploadedAudios.length) {
+                params.audio_url = uploadedAudios.map((item) => item.url);
+            }
+            const ratio = inferVideoRatio(request.options.ratio || "auto");
+            if (spec.aspect_ratios?.length && ratio !== "auto" && spec.aspect_ratios.includes(ratio)) {
+                params.aspect_ratio = ratio;
+            }
+
+            const created = await ciyuanPost<{ task_id?: string | number }>("/media/generate", { model, prompt: request.prompt, params }, signal);
+            if (!created?.task_id) throw new Error("视频接口没有返回任务 ID");
+            return { id: String(created.task_id) };
+        },
+
+        async queryVideoTask({ taskId }: VideoTaskQuery, options?: ModelRequestOptions): Promise<VideoGenerationTaskState> {
+            const state = await ciyuanGet<{ state?: string; error?: string }>(`/media/status/${encodeURIComponent(taskId)}`, options?.signal);
+            if (state.state === "failed") return { status: "failed", error: state.error || "视频生成失败" };
+            if (state.state !== "success") return { status: "pending" };
+            const blob = await ciyuanGetBlob(`/tasks/${encodeURIComponent(taskId)}/artifacts/video/content`, options?.signal);
+            return { status: "completed", result: { blob } };
+        },
+    });
+}

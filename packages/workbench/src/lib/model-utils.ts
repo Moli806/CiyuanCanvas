@@ -40,19 +40,20 @@ export function detectChannelModel(name: string) {
  */
 export function resolveModelIcon(model: string) {
     const name = model.toLowerCase();
-    if (name.includes("claude") || name.includes("anthropic")) return "/icons/claude.svg";
-    if (name.includes("gemini") || name.includes("google") || name.includes("lyria")) return "/icons/gemini.svg";
-    if (name.includes("gpt") || name.includes("openai")) return "/icons/openai.svg";
-    if (name.includes("grok")) return "/icons/grok.svg";
-    if (name.includes("suno")) return "/icons/suno.svg";
-    if (name.includes("deepseek")) return "/icons/deepseek.svg";
-    if (name.includes("glm")) return "/icons/glm.svg";
+    const base = import.meta.env.BASE_URL || "/";
+    if (name.includes("claude") || name.includes("anthropic")) return `${base}icons/claude.svg`;
+    if (name.includes("gemini") || name.includes("google") || name.includes("lyria")) return `${base}icons/gemini.svg`;
+    if (name.includes("gpt") || name.includes("openai")) return `${base}icons/openai.svg`;
+    if (name.includes("grok")) return `${base}icons/grok.svg`;
+    if (name.includes("suno")) return `${base}icons/suno.svg`;
+    if (name.includes("deepseek")) return `${base}icons/deepseek.svg`;
+    if (name.includes("glm")) return `${base}icons/glm.svg`;
     return "";
 }
 
 /** 只有 currentColor 的单色图标在暗色下反色；带品牌色的图标保持原色。 */
-const MONOCHROME_ICONS = new Set(["/icons/openai.svg", "/icons/grok.svg", "/icons/suno.svg"]);
+const MONOCHROME_ICON_FILES = ["icons/openai.svg", "icons/grok.svg", "icons/suno.svg"];
 
 export function isMonochromeModelIcon(icon: string) {
-    return MONOCHROME_ICONS.has(icon);
+    return MONOCHROME_ICON_FILES.some((file) => icon.endsWith(file));
 }

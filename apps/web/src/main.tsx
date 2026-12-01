@@ -1,6 +1,6 @@
-import { startBrowser } from "@infinite-canvas/workbench/startup/browser";
+import { startCiyuan } from "@infinite-canvas/workbench/startup/ciyuan";
 
-void startBrowser().then(() => import("./bootstrap")).catch((error) => {
+void startCiyuan().then(() => import("./bootstrap")).catch((error) => {
     console.error("[web] startup failed", error);
     const root = document.getElementById("root")!;
     root.textContent = "暂时无法打开画布。请确认浏览器允许保存网站数据，然后重试。";

@@ -1,4 +1,4 @@
-import { appDatabase } from "@workbench/utils/indexed-db";
+import { getAppDatabase } from "@workbench/utils/indexed-db";
 import { requestStorage } from "@workbench/lib/storage-request";
 import localforage from "localforage";
 import type { StorageAdapter, StorageCollection } from "@infinite-canvas/shared/storage";
@@ -134,7 +134,7 @@ export function createHttpStorage(): StorageAdapter {
             }
         },
     };
-    const preferences = localforage.createInstance({ name: appDatabase, storeName: "device_preferences", driver: localforage.INDEXEDDB });
+    const preferences = localforage.createInstance({ name: getAppDatabase(), storeName: "device_preferences", driver: localforage.INDEXEDDB });
     return {
         editAssetLibrary(edits) {
             const body = JSON.stringify(edits);

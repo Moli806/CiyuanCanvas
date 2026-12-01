@@ -1,0 +1,23 @@
+packages/workbench/src/components/canvas/canvas-prompt-chip-input.tsx:TS2339:Property 'button' does not exist on type 'Event'.
+packages/workbench/src/components/canvas/canvas-prompt-chip-input.tsx:TS2339:Property 'key' does not exist on type 'Event'.
+packages/workbench/src/components/canvas/canvas-prompt-chip-input.tsx:TS2339:Property 'key' does not exist on type 'Event'.
+packages/workbench/src/hooks/use-plugin-menu.tsx:TS2322:Type '<type>' is not assignable to type 'PluginMenuTarget'.
+packages/workbench/src/hooks/use-project-export.ts:TS2589:Type instantiation is excessively deep and possibly infinite.
+packages/workbench/src/lib/agent/agent-site-tools.ts:TS2322:Type '<type>' is not assignable to type 'CanvasAgentOp'.
+packages/workbench/src/lib/agent/agent-site-tools.ts:TS2345:Argument of type '<type>' is not assignable to parameter of type 'GenerationStatusItem'.
+packages/workbench/src/lib/canvas/canvas-session.ts:TS2352:Conversion of type '<type>' to type '<type>' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+packages/workbench/src/lib/canvas/canvas-session.ts:TS2352:Conversion of type '<type>' to type 'History' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+packages/workbench/src/lib/canvas/canvas-session.ts:TS2352:Conversion of type '<type>' to type 'CanvasSessionSnapshot' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+packages/workbench/src/lib/canvas/canvas-session.ts:TS2352:Conversion of type '<type>' to type 'CanvasSessionSnapshot' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+packages/workbench/src/lib/canvas/clipboard.ts:TS7022:'content' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+packages/workbench/src/lib/canvas/clipboard.ts:TS7022:'value' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer.
+packages/workbench/src/lib/canvas/node-registry.ts:TS2352:Conversion of type 'NonNullable<T>' to type 'Promise<unknown>' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+packages/workbench/src/lib/canvas/project-actions.ts:TS2454:Variable 'deletion' is used before being assigned.
+packages/workbench/src/lib/plugins/menus.ts:TS2345:Argument of type '<type>' is not assignable to parameter of type 'PluginMenuProps'.
+packages/workbench/src/lib/plugins/sync-transport.ts:TS18047:'url' is possibly 'null'.
+packages/workbench/src/services/config-file.ts:TS2741:Property 'pluginScripts' is missing in type '<type>' but required in type 'ScriptDirectory'.
+packages/workbench/src/stores/use-call-script-store.ts:TS2345:Argument of type '<type>' is not assignable to parameter of type '(current: ScriptDirectory) => ScriptDirectory'.
+packages/workbench/src/stores/use-call-script-store.ts:TS2741:Property 'pluginScripts' is missing in type '<type>' but required in type 'ScriptDirectory'.
+packages/workbench/src/stores/use-call-script-store.ts:TS2741:Property 'pluginScripts' is missing in type '<type>' but required in type 'ScriptDirectory'.
+packages/workbench/src/stores/use-call-script-store.ts:TS2741:Property 'pluginScripts' is missing in type '<type>' but required in type 'ScriptDirectory'.
+packages/workbench/src/stores/use-call-script-store.ts:TS2783:'pluginScripts' is specified more than once, so this usage will be overwritten.

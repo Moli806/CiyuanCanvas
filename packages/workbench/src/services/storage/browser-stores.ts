@@ -1,4 +1,4 @@
-import { appDatabase } from "@workbench/utils/indexed-db";
+import { getAppDatabase } from "@workbench/utils/indexed-db";
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 
 export const pluginVideoTaskStore = "plugin_video_tasks";
@@ -22,7 +22,7 @@ const fixedStores = [...Object.values(browserStores), "workspace_config", "chann
 export async function prepareBrowserStorage() {
     function open(version?: number) {
         return new Promise<number | undefined>((resolve, reject) => {
-            const request = indexedDB.open(appDatabase, version);
+            const request = indexedDB.open(getAppDatabase(), version);
             request.onupgradeneeded = () => {
                 const db = request.result;
                 for (const store of fixedStores) if (!db.objectStoreNames.contains(store)) {

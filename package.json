@@ -14,7 +14,10 @@
     "dev:web": "pnpm --filter @infinite-canvas/web dev",
     "build:web": "pnpm --filter @infinite-canvas/web build",
     "dev:desktop": "pnpm --filter @infinite-canvas/desktop dev",
-    "build:desktop": "pnpm --filter @infinite-canvas/desktop build"
+    "build:desktop": "pnpm --filter @infinite-canvas/desktop build",
+    "typecheck": "node scripts/typecheck-guard.mjs",
+    "test:canvas-session": "node --import tsx --test packages/workbench/tests/ciyuan/*.test.ts",
+    "build:canvas": "VITE_BASE=/canvas/ pnpm --filter @infinite-canvas/web build"
   },
   "devDependencies": {
     "eslint": "^10.13.0",

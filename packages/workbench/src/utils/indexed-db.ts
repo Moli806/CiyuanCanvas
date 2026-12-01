@@ -1,9 +1,28 @@
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 
 /** 1.0 起使用独立库名，不读取 0.x 版本留下的浏览器数据。 */
-export const appDatabase = "infinite-canvas-v1";
-export const pluginDataDatabase = "infinite-canvas-v1-plugins";
-export const pluginFilesDatabase = "infinite-canvas-v1-plugin-files";
+let appDatabase = "infinite-canvas-v1";
+let pluginDataDatabase = "infinite-canvas-v1-plugins";
+let pluginFilesDatabase = "infinite-canvas-v1-plugin-files";
+
+export function setDatabaseScope(userId?: number | string | null) {
+    const suffix = userId !== undefined && userId !== null && String(userId).trim() ? `:${String(userId).trim()}` : "";
+    appDatabase = `infinite-canvas-v1${suffix}`;
+    pluginDataDatabase = `infinite-canvas-v1-plugins${suffix}`;
+    pluginFilesDatabase = `infinite-canvas-v1-plugin-files${suffix}`;
+}
+
+export function getAppDatabase() {
+    return appDatabase;
+}
+
+export function getPluginDataDatabase() {
+    return pluginDataDatabase;
+}
+
+export function getPluginFilesDatabase() {
+    return pluginFilesDatabase;
+}
 
 /** 只打开已经建立的数据库，避免读取操作创建空库。 */
 export function openDatabase(name: string) {
@@ -25,7 +44,7 @@ export function readIDBRequest<T>(request: IDBRequest<T>): Promise<T> {
 
 /** action 只等待本事务内的 IndexedDB 请求；以真实完成或回滚事件为回执。 */
 export async function browserStorageTransaction<T>(stores: string[], mode: IDBTransactionMode, action: (tx: IDBTransaction) => Promise<T>, options?: IDBTransactionOptions): Promise<T> {
-    const db = await openDatabase(appDatabase).catch(() => null);
+    const db = await openDatabase(getAppDatabase()).catch(() => null);
     if (!db) throw new StorageError("STORAGE_UNAVAILABLE");
     try {
         return await new Promise<T>((resolve, reject) => {

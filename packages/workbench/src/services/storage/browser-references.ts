@@ -1,4 +1,4 @@
-import { appDatabase, pluginDataDatabase } from "@workbench/utils/indexed-db";
+import { getAppDatabase, getPluginDataDatabase } from "@workbench/utils/indexed-db";
 import { collectStorageReferences, referenceCollections, type StorageReference } from "@infinite-canvas/shared/resource-references";
 import { chatSyncRecordSchema, StorageError } from "@infinite-canvas/shared/storage-data";
 import { pluginSyncStoragePrefix } from "@infinite-canvas/shared/sync-data";
@@ -38,7 +38,7 @@ export async function browserResourceReferences(resource: ArchiveResource, signa
     const rows: StorageReference[] = [];
     for (const id of referenceCollections(resource)) {
         signal?.throwIfAborted();
-        const store = id.startsWith("plugin:") ? open(pluginDataDatabase, pluginOwnerStore(id.slice(7))) : open(appDatabase, browserStores[id === "library" ? "state" : id]);
+        const store = id.startsWith("plugin:") ? open(getPluginDataDatabase(), pluginOwnerStore(id.slice(7))) : open(getAppDatabase(), browserStores[id === "library" ? "state" : id]);
         rows.push(...await scan(resource, id, store, signal));
     }
     return rows;

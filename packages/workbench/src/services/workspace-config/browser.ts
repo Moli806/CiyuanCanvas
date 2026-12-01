@@ -1,11 +1,11 @@
 import localforage from "localforage";
 import { applyWorkspaceConfigMutation, defaultWorkspaceConfig, storedWorkspaceConfigSchema, workspaceConfigMutationSchema, workspaceConfigSchema } from "@infinite-canvas/shared/workspace-config";
 import { StorageError } from "@infinite-canvas/shared/storage-data";
-import { appDatabase, openDatabase } from "@workbench/utils/indexed-db";
+import { getAppDatabase, openDatabase } from "@workbench/utils/indexed-db";
 import type { WorkspaceConfigAdapter } from "./runtime";
 
 export function createBrowserWorkspaceConfig(): WorkspaceConfigAdapter {
-    const store = localforage.createInstance({ name: appDatabase, storeName: "workspace_config", driver: localforage.INDEXEDDB });
+    const store = localforage.createInstance({ name: getAppDatabase(), storeName: "workspace_config", driver: localforage.INDEXEDDB });
     return {
         async load() {
             const value = await store.getItem("config");
@@ -15,7 +15,7 @@ export function createBrowserWorkspaceConfig(): WorkspaceConfigAdapter {
         async update(change) {
             const mutation = workspaceConfigMutationSchema.parse(change);
             await store.ready();
-            const db = await openDatabase(appDatabase);
+            const db = await openDatabase(getAppDatabase());
             if (!db) throw new StorageError("STORAGE_UNAVAILABLE");
             try {
                 return await new Promise<boolean>((resolve, reject) => {

@@ -1,4 +1,4 @@
-import { Bot, CircleAlert, Download, HardDrive, MessageSquareText, Network, Palette, Pencil, Puzzle, Server, Settings2, SlidersHorizontal, Upload, X } from "lucide-react";
+import { CircleAlert, Database, HardDrive, Palette, Puzzle, Settings2, X } from "lucide-react";
 import { Dialog, Tabs } from "radix-ui";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -8,37 +8,26 @@ import { layouts, themes } from "@infinite-canvas/plugin-sdk/builtin";
 import { applicationBinding, pluginRegistry } from "@workbench/lib/plugins/registry";
 import { usePluginStore } from "@workbench/stores/use-plugin-store";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
-import { network } from "@workbench/services/network/runtime";
-import { exportAppConfig, importAppConfig } from "@workbench/services/config-file";
+import { CanvasStorageSettings } from "@workbench/ciyuan/canvas-storage-dialog";
 import { workspaceConfigWrites } from "@workbench/stores/use-workspace-config-store";
 import { getModelConfigIssue, modelOptionLabel, useConfigStore, channelWrites } from "@workbench/stores/use-config-store";
 import { listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { ConfigAppearance } from "./config-appearance";
-import { ConfigChannels } from "./config-channels";
-import { ConfigExternalAgent } from "./config-external-agent";
-import { ConfigLocalProxy } from "./config-local-proxy";
 import { ConfigLocalStorage } from "./config-local-storage";
-import { ConfigObjectStorage } from "./config-object-storage";
 import { ConfigPlugins } from "./config-plugins";
 import { ConfigPreferences } from "./config-preferences";
-import { ConfigPromptSources } from "./config-prompt-sources";
 import styles from "./app-config-modal.module.css";
 
 type SettingsTab = { id: string; title: string; icon: ReactNode; page?: boolean; hidden?: boolean; Content: (props: { signal: AbortSignal }) => ReactNode };
 const allTabs: SettingsTab[] = [
-    { id: "builtin:channels", title: "渠道", icon: <SlidersHorizontal className="size-[18px]" />, page: true, Content: ConfigChannels },
-    { id: "builtin:external-agent", title: "Agent配置", icon: <Bot className="size-[18px]" />, Content: ConfigExternalAgent },
-    { id: "builtin:plugins", title: "插件", icon: <Puzzle className="size-[18px]" />, page: true, Content: ConfigPlugins },
     { id: "builtin:appearance", title: "外观", icon: <Palette className="size-[18px]" />, Content: ConfigAppearance },
-    { id: "builtin:local-proxy", title: "本地代理", icon: <Network className="size-[18px]" />, hidden: network.kind !== "browser", Content: ConfigLocalProxy },
-    { id: "builtin:object-storage", title: "对象存储", icon: <Server className="size-[18px]" />, Content: ConfigObjectStorage },
     { id: "builtin:preferences", title: "偏好设置", icon: <Settings2 className="size-[18px]" />, Content: ConfigPreferences },
-    { id: "builtin:prompt-sources", title: "提示词来源", icon: <MessageSquareText className="size-[18px]" />, Content: ConfigPromptSources },
+    { id: "builtin:plugins", title: "插件", icon: <Puzzle className="size-[18px]" />, page: true, Content: ConfigPlugins },
     { id: "builtin:local-storage", title: "本地存储", icon: <HardDrive className="size-[18px]" />, Content: ConfigLocalStorage },
-].filter((tab) => !tab.hidden);
+    { id: "builtin:server-storage", title: "存储与保留", icon: <Database className="size-[18px]" />, Content: CanvasStorageSettings },
+];
 
 function AppConfigPanel() {
-    const configInputRef = useRef<HTMLInputElement>(null);
     const [view, setView] = useState<{ tabId: string; scope: PluginScope } | null>(null);
     const open = useConfigStore((state) => state.isConfigOpen);
     const selection = useConfigStore((state) => state.configSelection);
@@ -64,18 +53,6 @@ function AppConfigPanel() {
     const pluginScripts = useCallScriptStore((state) => state.pluginScripts);
     const configIssue = configModel !== null ? getModelConfigIssue(config, configModel, listCallScripts(scripts, removedBuiltinIds, pluginScripts)) : null;
 
-    const loadConfigFile = async (file: File) => {
-        if (!view || view.scope.signal.aborted) return;
-        try {
-            await importAppConfig(file);
-            if (view.scope.signal.aborted) return;
-            useConfigStore.setState({ configSelection: { tab: "builtin:channels" } });
-            toast.success("配置与用户偏好已导入", workbenchMessageOptions.success);
-        } catch {
-            if (!view.scope.signal.aborted) toast.error("配置文件读取失败", workbenchMessageOptions.error);
-        }
-    };
-
     const configNotice = configIssue ? (
         <div role="alert" className={`${styles.settingsWarning} mb-5 flex gap-3 rounded-xl border px-4 py-3`}>
             <CircleAlert className="mt-0.5 size-5 shrink-0 text-(--channel-warning)" aria-hidden="true" />
@@ -87,7 +64,6 @@ function AppConfigPanel() {
                     </div>
                     <p className="m-0 mt-1 text-sm leading-6 [overflow-wrap:anywhere]">{configIssue.message}</p>
                 </div>
-                {configIssue.channelId ? <Button type="button" variant="ghost" size="xs" className="shrink-0 self-start sm:self-center" onClick={() => useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: configIssue.channelId!, groupId: configIssue.groupId } })}><Pencil aria-hidden className="size-3.5" />编辑此分组</Button> : null}
             </div>
         </div>
     ) : null;
@@ -102,15 +78,6 @@ function AppConfigPanel() {
                     {tab.icon}<span className="sr-only sm:not-sr-only">{tab.title}</span>
                 </Tabs.Trigger>)}
             </Tabs.List>
-            <div className="mt-4 shrink-0 border-t border-(--channel-line) pt-3">
-                <div className="grid grid-cols-2 sm:gap-1">
-                    <Button type="button" variant="ghost" className="h-9 min-w-0 px-1 sm:px-2" title="导入配置" aria-label="导入配置" onClick={() => configInputRef.current?.click()}><Upload aria-hidden className="size-4" /><span className="hidden sm:inline">导入</span></Button>
-                    <Button type="button" variant="ghost" className="h-9 min-w-0 px-1 sm:px-2" title="导出配置" aria-label="导出配置" onClick={() => {
-                        void exportAppConfig().catch(() => { if (view && !view.scope.signal.aborted) toast.error("配置导出失败，请重试", workbenchMessageOptions.error); });
-                    }}><Download aria-hidden className="size-4" /><span className="hidden sm:inline">导出</span></Button>
-                </div>
-                <p className="m-0 hidden pt-2 text-center text-xs leading-5 whitespace-nowrap text-(--channel-tertiary) sm:block">含密钥，请妥善保管</p>
-            </div>
         </div>
         <Tabs.Content key={activeId} value={activeId} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {current.page ? <>
@@ -122,11 +89,6 @@ function AppConfigPanel() {
                 {content}
             </div>}
         </Tabs.Content>
-        <input ref={configInputRef} type="file" accept="application/json,.json" className="hidden" onChange={(event) => {
-            const file = event.currentTarget.files?.[0];
-            event.currentTarget.value = "";
-            if (file) void loadConfigFile(file);
-        }} />
     </Tabs.Root>;
 }
 

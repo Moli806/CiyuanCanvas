@@ -1,11 +1,11 @@
 import { finishPluginVideoReceipt, ModelExecutionError, storedPluginVideoReceipt, type PluginTaskTarget, type WebPluginVideoReceipt } from "@infinite-canvas/shared/model-http";
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 import type { VideoTaskIdentity } from "@infinite-canvas/shared/model-execution";
-import { appDatabase, openDatabase } from "@workbench/utils/indexed-db";
+import { getAppDatabase, openDatabase } from "@workbench/utils/indexed-db";
 import { browserStores, pluginVideoTaskStore } from "./browser-stores";
 
 export async function readPluginVideoReceipt(id: string, target: PluginTaskTarget) {
-    const db = await openDatabase(appDatabase);
+    const db = await openDatabase(getAppDatabase());
     if (!db) throw new ModelExecutionError("MODEL_TASK_MISSING");
     try {
         if (!db.objectStoreNames.contains(pluginVideoTaskStore)) throw new ModelExecutionError("MODEL_TASK_MISSING");
@@ -23,7 +23,7 @@ export async function readPluginVideoReceipt(id: string, target: PluginTaskTarge
 export async function savePluginVideoReceipt(next: WebPluginVideoReceipt, previous?: VideoTaskIdentity, blob?: Blob) {
     const receipt = storedPluginVideoReceipt(next, next.id, next.target);
     if (!previous && receipt.state.status !== "pending") throw new ModelExecutionError("MODEL_TASK_CONFLICT");
-    const db = await openDatabase(appDatabase);
+    const db = await openDatabase(getAppDatabase());
     if (!db) throw new StorageError("STORAGE_UNAVAILABLE");
     try {
         return await new Promise<WebPluginVideoReceipt>((resolve, reject) => {

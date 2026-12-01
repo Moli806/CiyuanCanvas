@@ -4,7 +4,7 @@ import { canvasDocumentSchema, sameCanvasVideoRun, type CanvasDocument, type Plu
 import { pluginSyncStorageKey } from "@infinite-canvas/shared/sync-data";
 import { applyAssetEdits, assetLibraryEditsSchema, assetLibraryKey } from "@infinite-canvas/shared/sync-records";
 import { canCompareWorkSync, nextRecordUpdatedAt, sameWorkOwner, serializeStandaloneWork, storedWorkSyncRecord, StorageError, workSyncChangeSchema } from "@infinite-canvas/shared/storage-data";
-import { appDatabase, browserStorageTransaction, pluginDataDatabase, pluginFilesDatabase, readIDBRequest } from "@workbench/utils/indexed-db";
+import { browserStorageTransaction, getAppDatabase, getPluginDataDatabase, getPluginFilesDatabase, readIDBRequest } from "@workbench/utils/indexed-db";
 import { createBrowserChats } from "./browser-chats";
 import { browserStores, pluginOwnerStore, pluginVideoTaskStore, prepareBrowserStorage } from "./browser-stores";
 import { readPluginVideoReceipt, savePluginVideoReceipt } from "./browser-plugin-video-tasks";
@@ -26,9 +26,9 @@ export function createBrowserStorage(): StorageAdapter {
         if (!instances.has(id)) instances.set(id, localforage.createInstance({ name, storeName, driver: localforage.INDEXEDDB }));
         return instances.get(id)!;
     }
-    const app = (name: string) => open(appDatabase, browserStores[name]);
-    const pluginData = (owner: string) => open(pluginDataDatabase, pluginOwnerStore(owner));
-    const pluginFiles = (owner: string) => open(pluginFilesDatabase, pluginOwnerStore(owner));
+    const app = (name: string) => open(getAppDatabase(), browserStores[name]);
+    const pluginData = (owner: string) => open(getPluginDataDatabase(), pluginOwnerStore(owner));
+    const pluginFiles = (owner: string) => open(getPluginFilesDatabase(), pluginOwnerStore(owner));
     const projects = app("projects"), works = app("works"), state = app("state"), preferences = app("preferences");
     const images = app("images"), media = app("media"), chats = app("chats");
 

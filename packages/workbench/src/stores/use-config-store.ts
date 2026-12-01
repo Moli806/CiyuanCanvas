@@ -170,13 +170,13 @@ export const useConfigStore = create<ConfigStore>()(persist(
     (set) => ({
         config: defaultConfig,
         isConfigOpen: false,
-        configSelection: { tab: "builtin:channels" },
+        configSelection: { tab: "builtin:appearance" },
         configModel: null,
         autoFetchGroupId: null,
         shouldPromptContinue: false,
         updateConfig: (key, value) => set((state) => ({ config: { ...state.config, [key]: value } })),
         isAiConfigReady: (config, model) => !getModelConfigIssue(config, model),
-        openConfigDialog: (shouldPromptContinue = false, tab = "builtin:channels", configModel: string | null = null) => set({ isConfigOpen: true, shouldPromptContinue, configSelection: { tab }, configModel }),
+        openConfigDialog: (shouldPromptContinue = false, tab = "builtin:appearance", configModel: string | null = null) => set({ isConfigOpen: true, shouldPromptContinue, configSelection: { tab }, configModel }),
         setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen, configModel: null }),
         clearPromptContinue: () => set({ shouldPromptContinue: false }),
     }),
@@ -286,7 +286,6 @@ export async function loadChannelConfig() {
     const saved = await channels.load();
     const initial = saved === null ? await channels.save(defaultConfig.channels) : saved;
     useConfigStore.setState((state) => ({ config: withChannels(state.config, initial.map(createModelChannel)) }));
-    void importChannelFromUrl();
 }
 
 /** 地址栏带 baseUrl 与 apiKey 时补齐渠道与分组，读取后立即从地址栏移除；模型由渠道设置面板自动拉取。 */
