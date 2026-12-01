@@ -1,7 +1,12 @@
 import { useEffect, type ReactNode } from "react";
+import { toast } from "sonner";
+import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { getCiyuanDatabaseUserId } from "@workbench/startup/ciyuan";
 import { BrandLogo } from "./brand-logo";
+import { resumeImageAttempts } from "./image-attempts";
+import { ensureDefaultPresetProject } from "./preset-workflow";
+import { pullAndMergeCanvasProjects, startCanvasProjectSync } from "./project-sync";
 import { useCiyuanStore } from "./store";
 
 export function CiyuanGate({ children }: { children: ReactNode }) {
@@ -29,12 +34,34 @@ export function CiyuanGate({ children }: { children: ReactNode }) {
 
     useEffect(() => {
         if (status !== "ready") return;
-        // TODO(阶段D/E): 接入 pullAndMergeCanvasProjects、ensureDefaultPresetProject 与 resumeImageAttempts。
+        let cancelled = false;
+        const stopSync = startCanvasProjectSync();
+        void (async () => {
+            await pullAndMergeCanvasProjects().catch(() => undefined);
+            if (cancelled) return;
+            ensureDefaultPresetProject();
+            const recovered = await resumeImageAttempts().catch(() => 0);
+            if (!cancelled && recovered > 0) {
+                toast.success(`已恢复 ${recovered} 张中断的生成图片到「我的资产」`, workbenchMessageOptions.success);
+            }
+        })();
+        const syncDeletions = () => {
+            if (document.visibilityState === "visible") {
+                void pullAndMergeCanvasProjects({ deletionsOnly: true }).catch(() => undefined);
+            }
+        };
         const timer = window.setInterval(() => {
             if (document.visibilityState !== "visible") return;
             void refresh(true);
+            syncDeletions();
         }, 60_000);
-        return () => window.clearInterval(timer);
+        document.addEventListener("visibilitychange", syncDeletions);
+        return () => {
+            cancelled = true;
+            stopSync();
+            document.removeEventListener("visibilitychange", syncDeletions);
+            window.clearInterval(timer);
+        };
     }, [refresh, status, userId]);
 
     useEffect(() => {

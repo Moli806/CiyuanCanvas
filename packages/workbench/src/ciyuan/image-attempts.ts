@@ -16,6 +16,7 @@ export const ATTEMPT_DROP_AFTER_MS = 10 * 60 * 1000;
 
 const attemptStores = new Map<string, LocalForage>();
 let localSessionEpoch = 0;
+let inflightResume: { epoch: number; promise: Promise<number> } | null = null;
 
 function getAttemptStore() {
     const dbName = getAppDatabase();
@@ -72,6 +73,17 @@ export async function resolveAttemptAssets(requestId: string, count: number): Pr
 /** 恢复刷新或关闭页面期间中断的 auto 图片请求到「我的资产」，返回成功恢复的张数。 */
 export async function resumeImageAttempts(): Promise<number> {
     const epoch = localSessionEpoch;
+    if (inflightResume && inflightResume.epoch === epoch) {
+        return inflightResume.promise;
+    }
+    const task = runResumeImageAttempts(epoch).finally(() => {
+        if (inflightResume?.promise === task) inflightResume = null;
+    });
+    inflightResume = { epoch, promise: task };
+    return task;
+}
+
+async function runResumeImageAttempts(epoch: number): Promise<number> {
     const store = getAttemptStore();
     const attempts: ImageAttempt[] = [];
     await store.iterate<ImageAttempt, void>((value) => {
