@@ -84,7 +84,7 @@ function PresetWorkflowControls({ canvasScope, session }: { canvasScope: ScopeBi
                         executeCommand(
                             nodeGenerate,
                             { nodeId: step.id, mode: stepMode(step), prompt: stepPrompt(step) },
-                            { scope: canvasScope, signal },
+                            { scope: canvasScope, session, signal, source: { kind: "ui" } },
                         ),
                     ),
                 );
@@ -111,7 +111,7 @@ function PresetWorkflowControls({ canvasScope, session }: { canvasScope: ScopeBi
         const runningIds = [...activeNodeIdsRef.current];
         controller.abort();
         for (const nodeId of runningIds) {
-            void executeCommand(nodeStop, { nodeId, confirm: false }, { scope: canvasScope }).catch(() => undefined);
+            void executeCommand(nodeStop, { nodeId, confirm: false }, { scope: canvasScope, session, source: { kind: "ui" } }).catch(() => undefined);
         }
     };
 
@@ -140,8 +140,8 @@ function PresetWorkflowControls({ canvasScope, session }: { canvasScope: ScopeBi
         if (runControllerRef.current) stopWorkflow();
         const graph = buildPresetWorkflowGraph();
         try {
-            await executeCommand(canvasApply, { ops: [{ type: "replace_graph", graph }] }, { scope: canvasScope });
-            await executeCommand(canvasViewport, { ...DEFAULT_PRESET_VIEWPORT }, { scope: canvasScope });
+            await executeCommand(canvasApply, { ops: [{ type: "replace_graph", graph }] }, { scope: canvasScope, session, source: { kind: "ui" } });
+            await executeCommand(canvasViewport, { ...DEFAULT_PRESET_VIEWPORT }, { scope: canvasScope, session, source: { kind: "ui" } });
             toast.success("已恢复官方预设默认演示素材", workbenchMessageOptions.success);
         } catch (error) {
             if (!canvasScope.signal.aborted) {
