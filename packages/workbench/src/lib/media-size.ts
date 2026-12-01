@@ -113,9 +113,12 @@ export function readMediaDimensions(size: string, scale: string, ratio: string) 
     return parsePixelSize(computed) || { width: 0, height: 0 };
 }
 
-export function clampVideoSeconds(value: string) {
-    const seconds = Math.floor(Number(value) || 6);
-    return String(Math.max(VIDEO_SECONDS_MIN, Math.min(VIDEO_SECONDS_MAX, seconds)));
+export function clampVideoSeconds(value: string, minSeconds = VIDEO_SECONDS_MIN, maxSeconds = VIDEO_SECONDS_MAX, _allowDecimal = false) {
+    const min = Math.max(1, Math.round(minSeconds));
+    const max = Math.max(min, Math.round(maxSeconds));
+    const num = Number(value);
+    const seconds = Number.isFinite(num) && num > 0 ? Math.round(num) : 6;
+    return String(Math.max(min, Math.min(max, seconds)));
 }
 
 export function parseVideoResolution(value: string | undefined) {
@@ -123,6 +126,7 @@ export function parseVideoResolution(value: string | undefined) {
     if (raw === "low") return "480";
     if (raw === "auto" || raw === "high" || raw === "medium") return "720";
     const number = raw.replace(/p$/i, "");
+    if (/^\d+k$/.test(number)) return number;
     return /^\d+$/.test(number) && Number(number) > 0 ? number : "720";
 }
 

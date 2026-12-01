@@ -24,8 +24,11 @@ export function videoChannelFingerprint(config: AiConfig, model: string, token: 
     return modelConnectionFingerprint(token, target.channel, target.group);
 }
 
+export const VIDEO_TASK_TIMEOUT_MS = 30 * 60 * 1000;
+
 export async function waitForVideoGenerationTask(config: AiConfig | (() => Promise<AiConfig>), task: VideoGenerationTask, options?: ModelRequestOptions): Promise<VideoGenerationResult> {
-    for (let attempt = 0; attempt < 120; attempt += 1) {
+    const deadline = Date.now() + VIDEO_TASK_TIMEOUT_MS;
+    for (;;) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const current = typeof config === "function" ? await config() : config;
         options?.signal?.throwIfAborted();
@@ -36,7 +39,7 @@ export async function waitForVideoGenerationTask(config: AiConfig | (() => Promi
             error.name = "VideoTaskFailed";
             throw error;
         }
-        if (attempt === 119) break;
+        if (Date.now() >= deadline) break;
         await delay(2500, options?.signal);
     }
     throw new Error("视频生成超时，请稍后重试");
