@@ -24,6 +24,7 @@ import {
     type CiyuanCanvasAsset,
     type CiyuanCanvasStorage,
 } from "./catalog";
+import { createBrowserLegacySource, exportV020LegacyZip } from "./migrate-v020";
 import { useCiyuanStore } from "./store";
 
 const RETENTION_OPTIONS = [1, 3, 7, 14, 30];
@@ -34,15 +35,20 @@ export function CanvasStorageSettings({ signal, active = true }: { signal?: Abor
     const [busy, setBusy] = useState(false);
     const [storage, setLocalStorage] = useState<CiyuanCanvasStorage | null>(null);
     const [assets, setAssets] = useState<CiyuanCanvasAsset[]>([]);
+    const [hasLegacyData, setHasLegacyData] = useState(false);
 
     const load = useCallback(async () => {
         if (signal?.aborted) return;
         setLoading(true);
         try {
-            const data = await fetchCanvasStorage();
+            const [data, legacyExists] = await Promise.all([
+                fetchCanvasStorage(),
+                createBrowserLegacySource().exists().catch(() => false),
+            ]);
             if (signal?.aborted) return;
             setLocalStorage(data.storage);
             setAssets(data.assets);
+            setHasLegacyData(legacyExists);
             setStorage(data.storage);
         } catch (error) {
             if (!signal?.aborted) {
@@ -56,6 +62,22 @@ export function CanvasStorageSettings({ signal, active = true }: { signal?: Abor
     useEffect(() => {
         if (active) void load();
     }, [active, load]);
+
+    const exportLegacy = async () => {
+        setBusy(true);
+        try {
+            const exported = await exportV020LegacyZip();
+            if (exported) {
+                toast.success("旧版画布数据已打包导出", workbenchMessageOptions.success);
+            } else {
+                toast.info("本机未检测到旧版画布数据", workbenchMessageOptions.info);
+            }
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : "导出旧版数据失败", workbenchMessageOptions.error);
+        } finally {
+            setBusy(false);
+        }
+    };
 
     const changeRetention = async (days: number) => {
         setBusy(true);
@@ -217,6 +239,18 @@ export function CanvasStorageSettings({ signal, active = true }: { signal?: Abor
                     <p className="text-xs text-muted-foreground">服务器上还没有素材。</p>
                 )}
             </div>
+
+            {hasLegacyData ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2.5">
+                    <div className="text-xs leading-5 text-muted-foreground">
+                        检测到本机保留有旧版画布数据（原样未删，可随时备份导出）。
+                    </div>
+                    <Button type="button" size="xs" variant="outline" disabled={busy} onClick={() => void exportLegacy()}>
+                        <Download className="mr-1 size-3.5" />
+                        导出旧版数据（ZIP）
+                    </Button>
+                </div>
+            ) : null}
 
             <p className="text-xs leading-5 text-muted-foreground">
                 浏览器本地缓存仅供加速显示，可以在浏览器设置里随时清除；服务器素材在保留期内始终可用。

@@ -81,6 +81,19 @@ export function clearLegacyServerProject(id: string) {
     legacyServerProjects.delete(id);
 }
 
+/** 将服务端旧格式项目升级为 v1 后登记其服务端版本，避免后续上传触发 409。 */
+export async function registerLegacyServerCloudMeta(id: string, revision: number) {
+    await ensureCloudMetaLoaded();
+    if (revision > 0) {
+        cloudMeta.set(id, { revision, updatedAt: "" });
+    }
+    syncedUpdatedAt.delete(id);
+    needsDownload.delete(id);
+    legacyProjectIds.delete(id);
+    legacyServerProjects.delete(id);
+    await persistCloudMeta();
+}
+
 async function ensureCloudMetaLoaded() {
     if (cloudMetaLoaded) return;
     cloudMetaLoaded = true;

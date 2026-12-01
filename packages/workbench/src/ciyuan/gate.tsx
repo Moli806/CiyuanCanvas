@@ -5,6 +5,7 @@ import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { getCiyuanDatabaseUserId } from "@workbench/startup/ciyuan";
 import { BrandLogo } from "./brand-logo";
 import { resumeImageAttempts } from "./image-attempts";
+import { convertLegacyServerProjects, migrateV020LocalData } from "./migrate-v020";
 import { ensureDefaultPresetProject } from "./preset-workflow";
 import { pullAndMergeCanvasProjects, startCanvasProjectSync } from "./project-sync";
 import { useCiyuanStore } from "./store";
@@ -37,9 +38,36 @@ export function CiyuanGate({ children }: { children: ReactNode }) {
         let cancelled = false;
         const stopSync = startCanvasProjectSync();
         void (async () => {
+            if (userId !== undefined) {
+                const migration = await migrateV020LocalData({ userId }).catch((error) => {
+                    console.warn("[ciyuan] v0.20 本地数据迁移失败", error);
+                    return null;
+                });
+                if (!cancelled && migration && migration.projects.migrated > 0) {
+                    const failHint = migration.projects.failed.length > 0
+                        ? `；${migration.projects.failed.length} 项未能转换，旧数据已原样保留，可在「存储管理」导出`
+                        : "";
+                    toast.success(
+                        `已将旧版 ${migration.projects.migrated} 个画布项目迁移到新版${failHint}`,
+                        workbenchMessageOptions.success,
+                    );
+                } else if (!cancelled && migration && migration.projects.failed.length > 0) {
+                    toast.warning(
+                        `${migration.projects.failed.length} 个旧版项目未能转换，旧数据已原样保留，可在「存储管理」导出`,
+                        workbenchMessageOptions.warning,
+                    );
+                }
+            }
+            if (cancelled) return;
             await pullAndMergeCanvasProjects().catch(() => undefined);
             if (cancelled) return;
-            ensureDefaultPresetProject();
+            await convertLegacyServerProjects().catch((error) => {
+                console.warn("[ciyuan] 服务端旧版项目转换失败", error);
+                return null;
+            });
+            if (cancelled) return;
+            await ensureDefaultPresetProject();
+            if (cancelled) return;
             const recovered = await resumeImageAttempts().catch(() => 0);
             if (!cancelled && recovered > 0) {
                 toast.success(`已恢复 ${recovered} 张中断的生成图片到「我的资产」`, workbenchMessageOptions.success);
