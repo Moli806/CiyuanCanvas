@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
-import { Download, FileUp, LoaderCircle, Plus } from "lucide-react";
+import { CopyPlus, Download, FileUp, LoaderCircle, Play, Plus } from "lucide-react";
 import { toast } from "sonner";
+
+import { isDefaultPresetProjectId, openOrCreatePresetProject, PRESET_WORKFLOW_TITLE } from "@workbench/ciyuan/preset-workflow";
 
 import { ArchivePublishError, importProjectArchive } from "@workbench/lib/canvas/work-archive";
 import { CanvasDeleteProjectsDialog } from "@workbench/components/canvas/canvas-delete-projects-dialog";
@@ -32,6 +34,13 @@ export default function CanvasPage() {
     const mode = searchParams.get("mode");
     const agentMode = mode === "new" || mode === "recent" || mode === "choose";
     const agentQuery = agentMode ? `?${searchParams.toString()}` : "";
+    const sortedProjects = [...projects].sort((a, b) => Number(isDefaultPresetProjectId(b.id)) - Number(isDefaultPresetProjectId(a.id)));
+    const hasDefaultPreset = projects.some((item) => isDefaultPresetProjectId(item.id));
+    const openPreset = async (asCopy = false) => {
+        if (!scope || scope.signal.aborted) return;
+        const id = await openOrCreatePresetProject(asCopy);
+        if (id && !scope.signal.aborted) navigate(`/canvas/${id}${agentQuery}`);
+    };
     const createAndEnter = useCallback(async () => {
         if (!scope || scope.signal.aborted) return;
         const query = agentQuery;
@@ -101,20 +110,44 @@ export default function CanvasPage() {
 
                 {!hydrated ? (
                     <section className="flex min-h-[360px] items-center justify-center border-y border-stone-200 text-sm text-stone-500 dark:border-stone-800">正在加载画布...</section>
-                ) : projects.length ? (
-                    <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
-                        {projects.map((project) => (
-                            <CanvasProjectCard key={project.id} project={project} />
-                        ))}
-                    </div>
                 ) : (
-                    <section className="flex min-h-[360px] flex-col items-center justify-center border-y border-stone-200 text-center dark:border-stone-800">
-                        <h2 className="text-xl font-medium">还没有画布</h2>
-                        <p className="mt-3 text-sm text-stone-500">新建一个画布后，就可以独立保存节点、连线和画布外观。</p>
-                        <Button disabled={creating} aria-busy={creating} className="mt-6" onClick={createAndEnter}>
-                            {creating ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}新建画布
-                        </Button>
-                    </section>
+                    <>
+                        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-stone-200/80 bg-[#f6f3ec] p-5 dark:border-stone-800 dark:bg-white/5">
+                            <div className="min-w-0 flex-1 space-y-1">
+                                <div className="text-base font-semibold">{PRESET_WORKFLOW_TITLE}</div>
+                                <p className="text-sm text-stone-600 dark:text-stone-400">
+                                    包含角色三视图、高空场景图、分镜脚本、四宫格关键帧与 30s 有声短片。未改动步骤可免费体验一键出片，改动步骤按实际模型计费。
+                                </p>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-2">
+                                <Button disabled={!hydrated} onClick={() => void openPreset(false)}>
+                                    <Play className="size-4 fill-current" />
+                                    {hasDefaultPreset ? "打开官方预设" : "恢复官方预设"}
+                                </Button>
+                                {hasDefaultPreset ? (
+                                    <Button variant="outline" disabled={!hydrated} onClick={() => void openPreset(true)}>
+                                        <CopyPlus className="size-4" />
+                                        另存预设副本
+                                    </Button>
+                                ) : null}
+                            </div>
+                        </section>
+                        {sortedProjects.length ? (
+                            <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+                                {sortedProjects.map((project) => (
+                                    <CanvasProjectCard key={project.id} project={project} />
+                                ))}
+                            </div>
+                        ) : (
+                            <section className="flex min-h-[360px] flex-col items-center justify-center border-y border-stone-200 text-center dark:border-stone-800">
+                                <h2 className="text-xl font-medium">还没有画布</h2>
+                                <p className="mt-3 text-sm text-stone-500">新建一个画布后，就可以独立保存节点、连线和画布外观。</p>
+                                <Button disabled={creating} aria-busy={creating} className="mt-6" onClick={createAndEnter}>
+                                    {creating ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}新建画布
+                                </Button>
+                            </section>
+                        )}
+                    </>
                 )}
             </div>
 

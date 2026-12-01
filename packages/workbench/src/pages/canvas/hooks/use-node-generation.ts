@@ -37,6 +37,7 @@ import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canv
 import type { ReferenceVideo, ReferenceAudio } from "@workbench/types/media";
 import { resolveNodeRetryTarget, setTextNodeContent, startNodeGenerationRequest, stopNodeGenerationRequests, type CanvasGenerationRequest } from "@workbench/lib/canvas/node-generation-state";
 import { confirmNodeStop, type NodeStopConfirmation } from "@workbench/lib/canvas/confirm-node-stop";
+import { isDefaultPresetProjectId, isPresetStepUnmodified, simulatePresetStep } from "@workbench/ciyuan/preset-workflow";
 import { readWebVideoTaskResult, sameWebVideoTask, saveWebVideoTask } from "./web-video-task";
 import { createImageEditCommands, type ApplyCanvasImageResult } from "./image-edit-generation";
 import type { OpenNodePanel } from "./use-plugin-host";
@@ -368,6 +369,29 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     }, [session]);
 
 
+    const runPresetDemoStep = useCallback(
+        async (sourceNode: CanvasNodeData, mode: CanvasNodeGenerationMode, commandContext: CommandContext) => {
+            if (generationRequestsRef.current.has(sourceNode.id)) throw new PluginError("PLUGIN_INACTIVE");
+            const previousMetadata = structuredClone(sourceNode.metadata);
+            setRunningNodeId(sourceNode.id);
+            const controller = startGenerationRequest(sourceNode.id, sourceNode.id, sourceNode.id, new AbortController(), commandContext.signal);
+            try {
+                await simulatePresetStep(sourceNode.id, setGenerationNodes, controller.signal);
+                emitPluginEvent("result.applied", { projectId: session.projectId, kind: mode, nodeIds: [sourceNode.id] });
+            } catch (error) {
+                if (controller.signal.aborted) {
+                    setGenerationNodes((prev) =>
+                        prev.map((item) => (item.id === sourceNode.id ? { ...item, metadata: previousMetadata } : item)),
+                    );
+                }
+                throw error;
+            } finally {
+                if (finishGenerationRequest(sourceNode.id, controller)) setRunningNodeId((current) => (current === sourceNode.id ? null : current));
+            }
+        },
+        [finishGenerationRequest, session.projectId, setGenerationNodes, startGenerationRequest],
+    );
+
     const handleGenerateNode = useCallback(
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, commandContext: CommandContext) => {
             const commitCanvas = (ops: CanvasDocumentOp[], nodeIds?: string[]) => commitHostTransaction(commandContext.canvas!, ops, nodeIds ? { selection: { nodeIds, connectionId: null } } : undefined);
@@ -375,6 +399,10 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             if (!sourceNode) throw new PluginError("PLUGIN_NOT_FOUND");
             const definition = getNodeDefinition(sourceNode.type);
             if ((definition?.useBuiltinPanel && definition.useBuiltinPanel.mode !== mode) || sourceNode.type === CanvasNodeType.Group) throw new PluginError("PLUGIN_OPERATION_FAILED");
+            if (isDefaultPresetProjectId(projectId) && isPresetStepUnmodified(nodeId, nodesRef.current, connectionsRef.current, true, prompt)) {
+                await runPresetDemoStep(sourceNode, mode, commandContext);
+                return;
+            }
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 openConfigDialog(true, "builtin:channels", generationConfig.model);
@@ -658,11 +686,16 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 if (finishGenerationRequest(nodeId, controller)) setRunningNodeId((current) => current === nodeId ? null : current);
             }
         },
-        [applyImageResult, capturePanel, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, openConfigDialog, startGenerationRequest],
+        [applyImageResult, capturePanel, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, openConfigDialog, projectId, runPresetDemoStep, startGenerationRequest],
     );
 
     const handleRetryNode = useCallback(
         async (node: CanvasNodeData, commandContext: CommandContext, imageId?: string) => {
+            if (!imageId && isDefaultPresetProjectId(projectId) && isPresetStepUnmodified(node.id, nodesRef.current, connectionsRef.current, true)) {
+                const retryMode = node.type === "video" ? "video" : node.type === "audio" ? "audio" : node.type === "text" ? "text" : "image";
+                await runPresetDemoStep(node, retryMode, commandContext);
+                return;
+            }
             const commitCanvas = (ops: CanvasDocumentOp[]) => commitHostTransaction(commandContext.canvas!, ops);
             const retryTarget = resolveNodeRetryTarget(projectId, node, imageId, Boolean(models.tasks));
             if (retryTarget.kind === "tasks") {
@@ -832,7 +865,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 if (finishGenerationRequest(node.id, controller)) setRunningNodeId((current) => current === node.id ? null : current);
             }
         },
-        [applyImageResult, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, handleGenerateNode, isAiConfigReady, openConfigDialog, pollVideoNodeTask, startGenerationRequest],
+        [applyImageResult, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, handleGenerateNode, isAiConfigReady, openConfigDialog, pollVideoNodeTask, projectId, runPresetDemoStep, startGenerationRequest],
     );
 
 

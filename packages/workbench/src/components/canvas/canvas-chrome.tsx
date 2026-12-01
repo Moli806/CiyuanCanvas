@@ -34,7 +34,7 @@ export function CanvasChrome({ session, view }: { session: CanvasSession; view: 
     useLayoutEffect(() => bindHostActions(session, { canvasOpenShortcuts: () => setOpen(true) }), [session]);
 
     return <>
-        <CanvasTopBar canvasScope={view.scope} />
+        <CanvasTopBar canvasScope={view.scope} session={session} />
         <CanvasZoomControls session={session} view={view} shortcutsOpen={open} />
         <Dialog.Root open={open} onOpenChange={setOpen}>
             <Dialog.Portal>
