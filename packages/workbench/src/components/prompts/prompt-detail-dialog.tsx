@@ -1,8 +1,11 @@
-import { Copy, FileText, FolderPlus, X } from "lucide-react";
+import { Copy, FileText, FolderPlus, LoaderCircle, X } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 
+import { resolveLibraryPrompt } from "@workbench/ciyuan/prompt-library";
+import { PromptSourceError } from "./use-prompt-action";
 import { formatPromptDate, type Prompt } from "@workbench/services/api/prompts";
 
 type PromptDetailDialogProps = {
@@ -15,7 +18,15 @@ type PromptDetailDialogProps = {
 
 export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAsset, container: parent }: PromptDetailDialogProps) {
     const [closing, setClosing] = useState<{ prompt: Prompt; container?: HTMLElement | null } | null>(null);
-    const prompt = selected ?? closing?.prompt;
+    const activeSelected = selected ?? closing?.prompt ?? null;
+    const content = useQuery({
+        queryKey: ["prompt-detail", selected?.nativeSource?.url, selected?.id],
+        queryFn: () => resolveLibraryPrompt(selected!),
+        enabled: Boolean(selected?.nativeSource && !selected.prompt),
+        retry: false,
+    });
+    const prompt = activeSelected?.prompt ? activeSelected : content.data ?? activeSelected;
+    const originUrl = prompt?.entryUrl || prompt?.githubUrl;
     const container = selected ? parent : closing?.container;
     const trigger = useRef<HTMLElement | null>(null);
     const scrollTop = useRef(0);
@@ -51,11 +62,11 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
                     <div className="flex h-[calc(85vh_-_55px)] min-h-0 flex-col overflow-hidden">
                         <div className="shrink-0 space-y-3 pb-4">
                             {prompt.coverUrl
-                                ? <img src={prompt.coverUrl} alt={prompt.title} className="h-48 w-full rounded-lg object-cover sm:h-56" />
+                                ? <img src={prompt.coverUrl} alt={prompt.title} crossOrigin="anonymous" referrerPolicy="no-referrer" className="h-48 w-full rounded-lg object-cover sm:h-56" />
                                 : <div className="grid h-48 w-full place-items-center rounded-lg bg-stone-100 text-stone-400 dark:bg-stone-900 dark:text-stone-600 sm:h-56"><FileText className="size-9" /></div>}
                             {prompt.referenceImageUrls.length > 1 && <div className="grid grid-cols-6 gap-2">
                                 {prompt.referenceImageUrls.filter((url) => url !== prompt.coverUrl).slice(0, 6).map((url) => (
-                                    <img key={url} src={url} alt="" className="aspect-square w-full rounded-md object-cover" loading="lazy" />
+                                    <img key={url} src={url} alt="" crossOrigin="anonymous" referrerPolicy="no-referrer" className="aspect-square w-full rounded-md object-cover" loading="lazy" />
                                 ))}
                             </div>}
                         </div>
@@ -66,7 +77,20 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
                             </div>
                             {prompt.description && <p className="mt-4 text-sm leading-6 text-stone-500 dark:text-stone-400">{prompt.description}</p>}
                             {prompt.preview && <pre className="mt-4 whitespace-pre-wrap rounded-lg bg-stone-100 p-3 text-xs leading-5 text-stone-600 dark:bg-stone-900 dark:text-stone-300">{prompt.preview}</pre>}
-                            <p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-stone-800 dark:text-stone-300">{prompt.prompt}</p>
+                            {content.isError && !prompt.prompt ? <PromptSourceError item={prompt} retry={() => void content.refetch()} /> : null}
+                            {content.isFetching && !prompt.prompt ? <div className="my-4 flex items-center gap-2 text-sm text-stone-500 dark:text-stone-400"><LoaderCircle className="size-4 animate-spin" />正在加载正文...</div> : null}
+                            {prompt.prompt ? <p className="mt-4 whitespace-pre-wrap text-sm leading-7 text-stone-800 dark:text-stone-300">{prompt.prompt}</p> : null}
+                            {(prompt.category || prompt.author || originUrl?.startsWith("https://")) ? (
+                                <p className="mt-4 text-sm text-stone-500 dark:text-stone-400">
+                                    {[prompt.category, prompt.author].filter(Boolean).join(" · ")}
+                                    {originUrl?.startsWith("https://") ? (
+                                        <>
+                                            {(prompt.category || prompt.author) ? " · " : null}
+                                            <a className="underline" href={originUrl} target="_blank" rel="noopener noreferrer">原文出处</a>
+                                        </>
+                                    ) : null}
+                                </p>
+                            ) : null}
                             {(prompt.createdAt || prompt.updatedAt) && <div className="mt-4 text-xs text-stone-500 dark:text-stone-400">
                                 {prompt.createdAt && `创建：${formatPromptDate(prompt.createdAt)}`}
                                 {prompt.createdAt && prompt.updatedAt && " · "}
@@ -74,8 +98,8 @@ export function PromptDetailDialog({ prompt: selected, onClose, onCopy, onSaveAs
                             </div>}
                         </div>
                         <div className="flex shrink-0 flex-wrap gap-2 pt-4">
-                            <Button size="sm" type="button" onClick={() => onCopy(prompt.prompt)}><Copy className="size-4" />复制提示词</Button>
-                            {onSaveAsset && <Button type="button" size="sm" variant="outline" onClick={() => onSaveAsset(prompt)}><FolderPlus className="size-4" />加入我的资产</Button>}
+                            <Button size="sm" type="button" disabled={!prompt.prompt} onClick={() => onCopy(prompt.prompt)}><Copy className="size-4" />复制提示词</Button>
+                            {onSaveAsset && <Button type="button" size="sm" variant="outline" disabled={!prompt.prompt} onClick={() => onSaveAsset(prompt)}><FolderPlus className="size-4" />加入我的资产</Button>}
                         </div>
                     </div>
                 </Dialog.Content>

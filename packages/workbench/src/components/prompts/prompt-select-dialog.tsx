@@ -2,12 +2,14 @@ import { X } from "lucide-react";
 import { type UIEvent, useEffect, useRef, useState } from "react";
 import { Dialog } from "radix-ui";
 import { toast } from "sonner";
+import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 
 import { ALL_PROMPTS_OPTION } from "@workbench/services/api/prompts";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { PromptCard } from "./prompt-card";
 import { PromptFilters, PromptLoading, PromptSearch } from "./prompt-list-controls";
 import { ListEmpty } from "@workbench/components/ui/list-empty";
+import { usePromptAction } from "./use-prompt-action";
 import { usePromptList } from "./use-prompt-list";
 
 export function PromptSelectDialog({ open, onOpenChange, onSelect }: { open: boolean; onOpenChange: (open: boolean) => void; onSelect: (prompt: string) => void }) {
@@ -18,7 +20,8 @@ export function PromptSelectDialog({ open, onOpenChange, onSelect }: { open: boo
     const [keyword, setKeyword] = useState("");
     const [selectedTags, setSelectedTags] = useState<string[]>([]);
     const [selectedCategory, setSelectedCategory] = useState(ALL_PROMPTS_OPTION);
-    const { query, items, tags: promptTags, categories: promptCategories } = usePromptList({ keyword, tags: selectedTags, category: selectedCategory, enabled: open });
+    const { query, items, tags: promptTags, categories: promptCategories, incomplete, retryLibrary } = usePromptList({ keyword, tags: selectedTags, category: selectedCategory, enabled: open });
+    const action = usePromptAction(open);
     const selectPrompt = (prompt: string) => {
         if (!open) return;
         onSelect(prompt);
@@ -65,11 +68,13 @@ export function PromptSelectDialog({ open, onOpenChange, onSelect }: { open: boo
                                 onCategoryChange={setSelectedCategory} onTagsChange={setSelectedTags} />
                         </aside>
                         <section className="flex min-h-0 min-w-0 flex-col">
-                            <PromptSearch value={keyword} onChange={setKeyword} placeholder="按标题查询" />
+                            <PromptSearch value={keyword} onChange={setKeyword} placeholder="按标题、内容、作者或标签查询" />
+                            {incomplete ? <div role="alert" className="mt-3 flex items-center gap-2 text-xs text-stone-500 dark:text-stone-400"><span>部分提示词源加载失败</span><Button type="button" size="xs" variant="outline" onClick={retryLibrary}>重试</Button></div> : null}
+                            {action.feedback}
                             <div ref={resultPane} className="thin-scrollbar mt-4 min-h-0 flex-1 overflow-y-auto pr-2" onScroll={handleListScroll}>
                                 {query.isLoading && <PromptLoading className="h-40" />}
                                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                                    {items.map((item) => <PromptCard key={`${item.sourceId}:${item.id}`} item={item} onOpen={() => selectPrompt(item.prompt)} onCopy={() => selectPrompt(item.prompt)} compact />)}
+                                    {items.map((item) => <PromptCard key={`${item.sourceId}:${item.id}`} item={item} onOpen={() => void action.run(item, (resolved) => selectPrompt(resolved.prompt))} onCopy={() => void action.run(item, (resolved) => selectPrompt(resolved.prompt))} compact />)}
                                 </div>
                                 {!query.isLoading && !items.length && <ListEmpty className="py-8" text="没有找到匹配的提示词" />}
                                 {query.isFetchingNextPage && <PromptLoading className="py-4" small />}

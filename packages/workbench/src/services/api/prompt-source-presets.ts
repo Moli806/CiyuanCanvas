@@ -9,8 +9,6 @@ export type PromptSource = {
     builtIn: boolean;
 };
 
-const PROMPT_REGISTRY_SOURCE_BASE = "https://raw.githubusercontent.com/yukkcat/image-prompts/main/dist/sources";
-
 export function createPromptSource(source?: Partial<PromptSource>): PromptSource {
     return {
         id: source?.id?.trim() || nanoid(),
@@ -33,5 +31,5 @@ export const DEFAULT_PROMPT_SOURCES: PromptSource[] = [
 ];
 
 function registrySource(id: string, name: string, homepage: string): PromptSource {
-    return { id, name, url: `${PROMPT_REGISTRY_SOURCE_BASE}/${id}.json`, homepage, enabled: true, builtIn: true };
+    return { id, name, url: "", homepage, enabled: true, builtIn: true };
 }

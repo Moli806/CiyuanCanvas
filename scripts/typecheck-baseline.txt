@@ -2,7 +2,7 @@ packages/workbench/src/components/canvas/canvas-prompt-chip-input.tsx:TS2339:Pro
 packages/workbench/src/components/canvas/canvas-prompt-chip-input.tsx:TS2339:Property 'key' does not exist on type 'Event'.
 packages/workbench/src/components/canvas/canvas-prompt-chip-input.tsx:TS2339:Property 'key' does not exist on type 'Event'.
 packages/workbench/src/hooks/use-plugin-menu.tsx:TS2322:Type '<type>' is not assignable to type 'PluginMenuTarget'.
-packages/workbench/src/lib/canvas/project-export.ts:TS2589:Type instantiation is excessively deep and possibly infinite.
+packages/workbench/src/hooks/use-project-export.ts:TS2589:Type instantiation is excessively deep and possibly infinite.
 packages/workbench/src/lib/agent/agent-site-tools.ts:TS2322:Type '<type>' is not assignable to type 'CanvasAgentOp'.
 packages/workbench/src/lib/agent/agent-site-tools.ts:TS2345:Argument of type '<type>' is not assignable to parameter of type 'GenerationStatusItem'.
 packages/workbench/src/lib/canvas/canvas-session.ts:TS2352:Conversion of type '<type>' to type '<type>' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.

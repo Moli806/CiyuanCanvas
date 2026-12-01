@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 
+import { retryPromptLibrary } from "@workbench/ciyuan/prompt-library";
 import { ALL_PROMPTS_OPTION, fetchPrompts } from "@workbench/services/api/prompts";
 
 export const PROMPT_PAGE_SIZE = 20;
 
-export function usePromptList({ keyword, tags, category, enabled = true }: { keyword: string; tags: string[]; category: string; enabled?: boolean }) {
+export function usePromptList({ keyword, tags = [], category = ALL_PROMPTS_OPTION, enabled = true }: { keyword: string; tags?: string[]; category?: string; enabled?: boolean }) {
     const [debouncedKeyword, setDebouncedKeyword] = useState(keyword);
     useEffect(() => {
         const timer = setTimeout(() => setDebouncedKeyword(keyword), 300);
@@ -25,5 +26,10 @@ export function usePromptList({ keyword, tags, category, enabled = true }: { key
         tags: useMemo(() => [ALL_PROMPTS_OPTION, ...(firstPage?.tags || [])], [firstPage?.tags]),
         categories: useMemo(() => [ALL_PROMPTS_OPTION, ...(firstPage?.categories || [])], [firstPage?.categories]),
         total: firstPage?.total || 0,
+        incomplete: Boolean(firstPage?.incomplete),
+        retryLibrary: () => {
+            retryPromptLibrary();
+            void query.refetch();
+        },
     };
 }
