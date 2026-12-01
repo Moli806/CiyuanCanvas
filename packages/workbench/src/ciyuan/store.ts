@@ -7,6 +7,7 @@ import type { CiyuanPricingEntry } from "./pricing";
 import {
     fetchCiyuanBootstrap,
     fetchCiyuanPricing,
+    fetchCiyuanTextModels,
     fetchCanvasStorage,
     logoutCiyuan,
     setCiyuanCatalog,
@@ -14,8 +15,10 @@ import {
     type CiyuanCanvasStorage,
     type CiyuanCapability,
     type CiyuanModel,
+    type CiyuanTextModel,
     type CiyuanUser,
 } from "./catalog";
+import { bumpCanvasLocalSessionEpoch } from "./image-attempts";
 import { CiyuanUnauthorizedError, resetCiyuanSession } from "./session";
 
 type SessionStatus = "idle" | "loading" | "ready" | "unauthenticated" | "error";
@@ -24,6 +27,8 @@ type CiyuanState = {
     status: SessionStatus;
     user: CiyuanUser | null;
     models: CiyuanModel[];
+    textModels: CiyuanTextModel[];
+    defaults: Partial<Record<CiyuanCapability, string>>;
     pricing: Record<string, CiyuanPricingEntry>;
     groupRatios: Record<string, number>;
     autoGroups: string[];
@@ -37,6 +42,7 @@ type CiyuanState = {
     recoveredImages: number;
     refresh: (silent?: boolean) => Promise<void>;
     refreshPricing: (force?: boolean) => Promise<void>;
+    refreshTextModels: (force?: boolean) => Promise<CiyuanTextModel[]>;
     refreshStorage: () => Promise<void>;
     setStorage: (storage: CiyuanCanvasStorage) => void;
     setRecoveredImages: (count: number) => void;
@@ -45,6 +51,8 @@ type CiyuanState = {
 
 let refreshPromise: Promise<void> | null = null;
 let pricingPromise: Promise<void> | null = null;
+let textModelsPromise: Promise<CiyuanTextModel[]> | null = null;
+let textModelsGroup: string | undefined = undefined;
 let pricingRequestGroup: string | undefined = undefined;
 let pricingRequestSeq = 0;
 let sessionVersion = 0;
@@ -63,12 +71,22 @@ export function resolveCiyuanScriptId(modelName: string, capability: CiyuanCapab
     return fallback?.id ?? builtinCallScripts.find((item) => item.capability === capability)?.id ?? candidate;
 }
 
-export function buildCiyuanChannel(models: CiyuanModel[]): ModelChannel {
+export function buildCiyuanChannel(models: CiyuanModel[], textModels: CiyuanTextModel[] = []): ModelChannel {
     const channelModels: ChannelModel[] = models.map((model) => ({
         name: model.id,
         capability: model.capability,
         scriptId: resolveCiyuanScriptId(model.id, model.capability),
     }));
+    const existing = new Set(models.map((item) => item.id));
+    for (const item of textModels) {
+        if (!item.id || existing.has(item.id)) continue;
+        existing.add(item.id);
+        channelModels.push({
+            name: item.id,
+            capability: "text",
+            scriptId: resolveCiyuanScriptId(item.id, "text"),
+        });
+    }
     const group = createModelGroup({
         id: "ciyuan",
         name: "默认分组",
@@ -84,12 +102,21 @@ export function buildCiyuanChannel(models: CiyuanModel[]): ModelChannel {
     });
 }
 
-function seedConfig(data: CiyuanBootstrap) {
-    const channel = buildCiyuanChannel(data.models);
+function seedConfig(
+    modelsCatalog: CiyuanModel[],
+    defaults: Partial<Record<CiyuanCapability, string>>,
+    textModels: CiyuanTextModel[] = [],
+) {
+    const channel = buildCiyuanChannel(modelsCatalog, textModels);
+    const channelGroupModels = channel.groups[0]?.models ?? [];
     const models = modelOptionsFromChannels([channel]);
-    const firstOf = (capability: CiyuanCapability) => data.models.find((model) => model.capability === capability)?.id;
+    const hasCapabilityModel = (name: string, capability: CiyuanCapability) =>
+        channelGroupModels.some((model) => model.name === name && model.capability === capability);
+    const firstOf = (capability: CiyuanCapability) =>
+        channelGroupModels.find((model) => model.capability === capability)?.name;
     const pick = (capability: CiyuanCapability) => {
-        const id = data.models.find((model) => model.id === data.defaults[capability] && model.capability === capability)?.id || firstOf(capability);
+        const preferred = defaults[capability];
+        const id = (preferred && hasCapabilityModel(preferred, capability) ? preferred : undefined) || firstOf(capability);
         return id ? encodeGroupModel("ciyuan", id) : "";
     };
     const current = useConfigStore.getState().config;
@@ -97,14 +124,14 @@ function seedConfig(data: CiyuanBootstrap) {
     // 每分钟刷新目录时尽量保留用户已选中的同类模型，仅当模型下线或能力不匹配时回退到默认模型。
     const pickKeeping = (capability: CiyuanCapability, previous: string) => {
         const name = modelOptionName(previous || "");
-        return name && data.models.some((model) => model.id === name && model.capability === capability) ? encodeGroupModel("ciyuan", name) : pick(capability);
+        return name && hasCapabilityModel(name, capability) ? encodeGroupModel("ciyuan", name) : pick(capability);
     };
     const image = pickKeeping("image", current.imageModel);
     const video = pickKeeping("video", current.videoModel);
     const text = pickKeeping("text", current.textModel);
     const audio = pickKeeping("audio", current.audioModel);
     const activeName = modelOptionName(current.model || "");
-    const activeModel = current.model && data.models.some((model) => model.id === activeName) ? encodeGroupModel("ciyuan", activeName) : image || video || text || audio;
+    const activeModel = current.model && channelGroupModels.some((model) => model.name === activeName) ? encodeGroupModel("ciyuan", activeName) : image || video || text || audio;
 
     useConfigStore.setState({
         config: {
@@ -147,22 +174,27 @@ function clearConfigToken() {
 export function applyBootstrapSnapshot(data: CiyuanBootstrap) {
     localStorage.setItem(canvasOwnerKey, String(data.user.id));
     setCiyuanCatalog(data.models);
-    seedConfig(data);
+    const existingTextModels = useCiyuanStore.getState().textModels;
+    seedConfig(data.models, data.defaults, existingTextModels);
     useCiyuanStore.setState({
         status: "ready",
         user: data.user,
         models: data.models,
+        defaults: data.defaults,
         quotaPerUnit: data.quota_per_unit,
         error: "",
         ...(data.storage ? { storage: data.storage } : {}),
         imageReplayTimeoutSeconds: data.image_replay_timeout_seconds && data.image_replay_timeout_seconds > 0 ? data.image_replay_timeout_seconds : 1800,
     });
+    void useCiyuanStore.getState().refreshTextModels();
 }
 
 export const useCiyuanStore = create<CiyuanState>((set, get) => ({
     status: "idle",
     user: null,
     models: [],
+    textModels: [],
+    defaults: {},
     pricing: {},
     groupRatios: {},
     autoGroups: [],
@@ -184,35 +216,43 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
                 const data = await fetchCiyuanBootstrap();
                 if (version !== sessionVersion) return;
                 const owner = String(data.user.id);
+                let activeTextModels = get().textModels;
                 if (localStorage.getItem(canvasOwnerKey) !== owner || (get().user && get().user?.id !== data.user.id)) {
                     pricingPromise = null;
+                    textModelsPromise = null;
+                    textModelsGroup = undefined;
                     pricingRequestGroup = undefined;
                     pricingRequestSeq += 1;
-                    set({ status: "loading", user: null, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, storage: null, recoveredImages: 0 });
+                    activeTextModels = [];
+                    set({ status: "loading", user: null, textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, storage: null, recoveredImages: 0 });
                     resetCiyuanSession();
                     localStorage.setItem(canvasOwnerKey, owner);
                 }
                 setCiyuanCatalog(data.models);
-                seedConfig(data);
+                seedConfig(data.models, data.defaults, activeTextModels);
                 set({
                     status: "ready",
                     user: data.user,
                     models: data.models,
+                    defaults: data.defaults,
                     quotaPerUnit: data.quota_per_unit,
                     error: "",
                     ...(data.storage ? { storage: data.storage } : {}),
                     imageReplayTimeoutSeconds: data.image_replay_timeout_seconds && data.image_replay_timeout_seconds > 0 ? data.image_replay_timeout_seconds : 1800,
                 });
                 void get().refreshPricing(true);
+                void get().refreshTextModels();
             } catch (error) {
                 if (version !== sessionVersion) return;
                 if (error instanceof CiyuanUnauthorizedError) {
                     pricingPromise = null;
+                    textModelsPromise = null;
+                    textModelsGroup = undefined;
                     pricingRequestGroup = undefined;
                     pricingRequestSeq += 1;
                     resetCiyuanSession();
                     clearConfigToken();
-                    set({ status: "unauthenticated", user: null, models: [], pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, error: "" });
+                    set({ status: "unauthenticated", user: null, models: [], textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, error: "" });
                     return;
                 }
                 if (silent && get().status === "ready") return;
@@ -222,6 +262,37 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
             }
         })();
         refreshPromise = promise;
+        return promise;
+    },
+
+    refreshTextModels: (force = false) => {
+        const currentGroup = get().user?.group || "";
+        if (!force && textModelsPromise && textModelsGroup === currentGroup) return textModelsPromise;
+        const version = sessionVersion;
+        const userId = get().user?.id;
+        textModelsGroup = currentGroup;
+        const promise = (async () => {
+            try {
+                const list = await fetchCiyuanTextModels(currentGroup || undefined, force);
+                if (version !== sessionVersion || (userId !== undefined && userId !== get().user?.id)) return [];
+                const currentModels = get().models;
+                const filtered = list.filter((item) => {
+                    const known = currentModels.find((model) => model.id === item.id);
+                    return !known || known.capability === "text";
+                });
+                set({ textModels: filtered });
+                seedConfig(currentModels, get().defaults, filtered);
+                return filtered;
+            } catch {
+                return get().textModels;
+            } finally {
+                if (version === sessionVersion) {
+                    textModelsPromise = null;
+                    textModelsGroup = undefined;
+                }
+            }
+        })();
+        textModelsPromise = promise;
         return promise;
     },
 
@@ -278,15 +349,18 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
         pricingRequestSeq += 1;
         refreshPromise = null;
         pricingPromise = null;
+        textModelsPromise = null;
+        textModelsGroup = undefined;
         pricingRequestGroup = undefined;
-        set({ status: "loading", user: null, models: [], pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, storage: null });
+        bumpCanvasLocalSessionEpoch();
+        set({ status: "loading", user: null, models: [], textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, storage: null });
         const logout = logoutCiyuan();
         try {
             localStorage.removeItem(canvasOwnerKey);
         } finally {
             await logout;
             clearConfigToken();
-            set({ status: "unauthenticated", user: null, models: [], pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, error: "", storage: null, imageReplayTimeoutSeconds: 1800, recoveredImages: 0 });
+            set({ status: "unauthenticated", user: null, models: [], textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, error: "", storage: null, imageReplayTimeoutSeconds: 1800, recoveredImages: 0 });
         }
     },
 }));

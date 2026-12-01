@@ -8,6 +8,7 @@ import { blobToDataUrl, imageToDataUrl, readImageBlob } from "@workbench/service
 import { observeModels } from "@workbench/services/api/models/observe";
 import type { ModelAdapter, ModelRequestOptions, VideoGenerationTaskState, VideoTaskSubmission } from "@workbench/services/api/models/types";
 import { getCiyuanModel, imageTransport, uploadCanvasAsset, usesSourceVideoDuration } from "./catalog";
+import { beginImageAttempt, finishImageAttempt, resolveAttemptAssets } from "./image-attempts";
 import { CiyuanUnauthorizedError, ciyuanSessionFetch, readApiMessage, resolveCiyuanRequestTarget, sessionRequest } from "./session";
 
 const IMAGE_QUALITY_VALUES = ["low", "medium", "high", "xhigh", "max"];
@@ -261,45 +262,75 @@ async function generateMediaTaskImages(request: ImageModelRequest, signal?: Abor
     return results;
 }
 
-async function generateOpenAIImages(request: ImageModelRequest, signal?: AbortSignal): Promise<string[]> {
+async function generateOpenAIImages(request: ImageModelRequest, options?: ModelRequestOptions): Promise<string[]> {
     const model = request.call.model;
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(request.options.count)) || 1)));
     const params = openAIImageParams(model, request.options, count);
-    // TODO(阶段D): 接入 image-attempts 重放追踪与服务端生成结果 serverUrl 映射。
-    const requestId = `img_${nanoid(20)}`;
+    const ownAttempt = options?.requestId ? null : await beginImageAttempt("auto");
+    const requestId = options?.requestId || ownAttempt!.id;
+    const signal = options?.signal;
 
     let response: Response;
-    if (request.images.length) {
-        const formData = new FormData();
-        formData.set("model", model);
-        formData.set("prompt", request.prompt);
-        for (const [key, value] of Object.entries(params)) formData.set(key, String(value));
-        const files = await Promise.all(request.images.map(async (image, idx) => {
-            const blob = await readImageBlob(image.storageKey, image.url, { signal });
-            const ext = cleanUploadMime(blob.type).split("/")[1] || "png";
-            return new File([blob], `ref-${idx + 1}.${ext === "jpeg" ? "jpg" : ext}`, { type: blob.type || "image/png" });
-        }));
-        const field = files.length > 1 ? "image[]" : "image";
-        for (const file of files) formData.append(field, file);
-        response = await sessionRequest("/v1/images/edits", {
-            method: "POST",
-            headers: { "X-Ciyuan-Request-Id": requestId },
-            body: formData,
-            signal,
-        });
-    } else {
-        response = await sessionRequest("/v1/images/generations", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "X-Ciyuan-Request-Id": requestId },
-            body: JSON.stringify({ model, prompt: request.prompt, ...params }),
-            signal,
-        });
+    try {
+        if (request.images.length) {
+            const formData = new FormData();
+            formData.set("model", model);
+            formData.set("prompt", request.prompt);
+            for (const [key, value] of Object.entries(params)) formData.set(key, String(value));
+            const files = await Promise.all(request.images.map(async (image, idx) => {
+                const blob = await readImageBlob(image.storageKey, image.url, { signal });
+                const ext = cleanUploadMime(blob.type).split("/")[1] || "png";
+                return new File([blob], `ref-${idx + 1}.${ext === "jpeg" ? "jpg" : ext}`, { type: blob.type || "image/png" });
+            }));
+            const field = files.length > 1 ? "image[]" : "image";
+            for (const file of files) formData.append(field, file);
+            response = await sessionRequest("/v1/images/edits", {
+                method: "POST",
+                headers: { "X-Ciyuan-Request-Id": requestId },
+                body: formData,
+                signal,
+            });
+        } else {
+            response = await sessionRequest("/v1/images/generations", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-Ciyuan-Request-Id": requestId },
+                body: JSON.stringify({ model, prompt: request.prompt, ...params }),
+                signal,
+            });
+        }
+    } catch (error) {
+        if (ownAttempt && (signal?.aborted || (error instanceof DOMException && error.name === "AbortError"))) {
+            await finishImageAttempt(ownAttempt.id);
+        }
+        throw error;
     }
-    if (response.status === 401 || response.status === 403) throw new CiyuanUnauthorizedError();
-    if (!response.ok) throw new Error(await readErrorResponse(response, "请求失败"));
+
+    if (response.status === 401 || response.status === 403) {
+        if (ownAttempt) await finishImageAttempt(ownAttempt.id);
+        throw new CiyuanUnauthorizedError();
+    }
+    if (!response.ok) {
+        const message = await readErrorResponse(response, "请求失败");
+        // 502/504 网关超时时服务端可能仍在收尾，保留 ownAttempt 供后续恢复；明确业务错误直接清理。
+        if (ownAttempt && response.status < 500) {
+            await finishImageAttempt(ownAttempt.id);
+        }
+        throw new Error(message);
+    }
     const payload = (await response.json().catch(() => null)) as ImageApiResponse | null;
-    if (!payload) throw new Error("接口没有返回图片");
-    return parseImagePayload(payload);
+    if (!payload) {
+        if (ownAttempt) await finishImageAttempt(ownAttempt.id);
+        throw new Error("接口没有返回图片");
+    }
+    const urls = parseImagePayload(payload);
+    if (ownAttempt) {
+        const assets = await resolveAttemptAssets(ownAttempt.id, urls.length);
+        await finishImageAttempt(ownAttempt.id);
+        if (assets.length) {
+            return urls.map((url, index) => assets[index] || url);
+        }
+    }
+    return urls;
 }
 
 function cleanUploadMime(mime?: string) {
@@ -432,7 +463,7 @@ export function createCiyuanModels(): ModelAdapter {
             if (imageTransport(model) === "media-task") {
                 return generateMediaTaskImages(request, options?.signal);
             }
-            return generateOpenAIImages(request, options?.signal);
+            return generateOpenAIImages(request, options);
         },
 
         async generateText(request: TextModelRequest, options): Promise<string> {
