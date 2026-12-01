@@ -26,6 +26,7 @@ type SessionStatus = "idle" | "loading" | "ready" | "unauthenticated" | "error";
 type CiyuanState = {
     status: SessionStatus;
     user: CiyuanUser | null;
+    isAdmin: boolean;
     models: CiyuanModel[];
     textModels: CiyuanTextModel[];
     defaults: Partial<Record<CiyuanCapability, string>>;
@@ -179,6 +180,7 @@ export function applyBootstrapSnapshot(data: CiyuanBootstrap) {
     useCiyuanStore.setState({
         status: "ready",
         user: data.user,
+        isAdmin: Boolean(data.user.is_admin),
         models: data.models,
         defaults: data.defaults,
         quotaPerUnit: data.quota_per_unit,
@@ -192,6 +194,7 @@ export function applyBootstrapSnapshot(data: CiyuanBootstrap) {
 export const useCiyuanStore = create<CiyuanState>((set, get) => ({
     status: "idle",
     user: null,
+    isAdmin: false,
     models: [],
     textModels: [],
     defaults: {},
@@ -224,7 +227,7 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
                     pricingRequestGroup = undefined;
                     pricingRequestSeq += 1;
                     activeTextModels = [];
-                    set({ status: "loading", user: null, textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, storage: null, recoveredImages: 0 });
+                    set({ status: "loading", user: null, isAdmin: false, textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, storage: null, recoveredImages: 0 });
                     resetCiyuanSession();
                     localStorage.setItem(canvasOwnerKey, owner);
                 }
@@ -233,6 +236,7 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
                 set({
                     status: "ready",
                     user: data.user,
+                    isAdmin: Boolean(data.user.is_admin),
                     models: data.models,
                     defaults: data.defaults,
                     quotaPerUnit: data.quota_per_unit,
@@ -252,7 +256,7 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
                     pricingRequestSeq += 1;
                     resetCiyuanSession();
                     clearConfigToken();
-                    set({ status: "unauthenticated", user: null, models: [], textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, error: "" });
+                    set({ status: "unauthenticated", user: null, isAdmin: false, models: [], textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, error: "" });
                     return;
                 }
                 if (silent && get().status === "ready") return;
@@ -353,14 +357,14 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
         textModelsGroup = undefined;
         pricingRequestGroup = undefined;
         bumpCanvasLocalSessionEpoch();
-        set({ status: "loading", user: null, models: [], textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, storage: null });
+        set({ status: "loading", user: null, isAdmin: false, models: [], textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, storage: null });
         const logout = logoutCiyuan();
         try {
             localStorage.removeItem(canvasOwnerKey);
         } finally {
             await logout;
             clearConfigToken();
-            set({ status: "unauthenticated", user: null, models: [], textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, error: "", storage: null, imageReplayTimeoutSeconds: 1800, recoveredImages: 0 });
+            set({ status: "unauthenticated", user: null, isAdmin: false, models: [], textModels: [], defaults: {}, pricing: {}, groupRatios: {}, autoGroups: [], pricingUserGroup: "", pricingLoadedAt: 0, pricingLoading: false, error: "", storage: null, imageReplayTimeoutSeconds: 1800, recoveredImages: 0 });
         }
     },
 }));

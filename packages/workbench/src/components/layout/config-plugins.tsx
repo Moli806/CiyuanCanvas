@@ -8,8 +8,9 @@ import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Switch } from "@infinite-canvas/plugin-sdk/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@infinite-canvas/plugin-sdk/ui/tabs";
 import { ArrowLeft, ChevronRight, Copy, Download, Puzzle, RefreshCw, Settings2, Trash2, Upload } from "lucide-react";
-import { DEFAULT_PLUGIN_REGISTRY, PLUGIN_PACKAGE_MAX_BYTES, pluginDisplayVersion, getPluginErrorMessage, PluginError, pluginErrorMessages, type InstalledPlugin } from "@infinite-canvas/shared/plugins";
+import { PLUGIN_PACKAGE_MAX_BYTES, pluginDisplayVersion, getPluginErrorMessage, PluginError, pluginErrorMessages, type InstalledPlugin } from "@infinite-canvas/shared/plugins";
 import { installPlugin, installPluginPackage, refreshPlugins, reloadDevelopmentPlugin, setPluginEnabled, uninstallPlugin } from "@workbench/lib/plugins/manager";
+import { useCiyuanStore } from "@workbench/ciyuan/store";
 import { plugins as adapter } from "@workbench/services/plugins/runtime";
 import { network } from "@workbench/services/network/runtime";
 import { useCopyText } from "@workbench/hooks/use-copy-text";
@@ -25,8 +26,9 @@ export function ConfigPlugins({ signal }: { signal: AbortSignal }) {
     usePluginStore((state) => state.revision);
     const plugins = usePluginStore((state) => state.plugins);
     const states = usePluginStore((state) => state.states);
+    const isAdmin = useCiyuanStore((state) => state.isAdmin);
     const [spec, setSpec] = useState("");
-    const [registry, setRegistry] = useState(DEFAULT_PLUGIN_REGISTRY);
+    const [registry, setRegistry] = useState("");
     const [registryOpen, setRegistryOpen] = useState(false);
     const [page, setPage] = useState("mine");
     const [sourceRevision, setSourceRevision] = useState(0);
@@ -39,6 +41,12 @@ export function ConfigPlugins({ signal }: { signal: AbortSignal }) {
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [activeTab, setActiveTab] = useState("details");
     const selected = plugins.find((record) => record.package.infiniteCanvas.id === selectedId);
+    useEffect(() => {
+        if (!isAdmin && page === "install") {
+            setPage("mine");
+            setRegistryOpen(false);
+        }
+    }, [isAdmin, page]);
     useEffect(() => {
         let active = true;
         void Promise.all([
@@ -77,12 +85,12 @@ export function ConfigPlugins({ signal }: { signal: AbortSignal }) {
         const id = record.package.infiniteCanvas.id;
         const status = states[id]?.status;
         return <div className="flex min-h-8 flex-nowrap items-center gap-1">
-            <label htmlFor={`enable-plugin-${id}`} className="mr-auto flex shrink-0 items-center gap-2 pr-2 text-sm">启用插件<Switch id={`enable-plugin-${id}`} checked={record.enabled} disabled={Boolean(busy[id]) && !(record.enabled && status === "starting")} onCheckedChange={(enabled) => setEnabled(record, enabled)} /></label>
+            <label htmlFor={`enable-plugin-${id}`} className="mr-auto flex shrink-0 items-center gap-2 pr-2 text-sm">{isAdmin ? "启用插件" : "为我启用"}<Switch id={`enable-plugin-${id}`} checked={record.enabled} disabled={Boolean(busy[id]) && !(record.enabled && status === "starting")} onCheckedChange={(enabled) => setEnabled(record, enabled)} /></label>
             {detail && status === "starting" ? <span className="text-xs text-muted-foreground">正在启动…</span> : null}
             {record.startupSkipped && record.enabled ? <Button variant="ghost" size="sm" disabled={Boolean(busy[id])} onClick={() => void run(id, () => setPluginEnabled(record, true), "插件已启用")}>启动插件</Button> : null}
             {!detail && pluginTabs(id).length ? <Button variant="ghost" size="sm" onClick={() => { setSelectedId(id); setActiveTab(pluginTabs(id)[0].entry.id); setError(null); }}><Settings2 className="size-4" />设置</Button> : null}
             {import.meta.env.DEV && record.local ? <Button variant="ghost" size="icon-sm" aria-label="重新加载" title="重新加载" disabled={Boolean(busy[id])} onClick={() => void run(id, () => reloadDevelopmentPlugin(record), "插件已重新加载")}><RefreshCw className="size-4" /></Button> : null}
-            {!detail && !record.local ? <>
+            {isAdmin && !detail && !record.local ? <>
                 {record.uploaded || record.package.version === "local" ? null : <Button variant="ghost" size="icon-sm" aria-label="更新" title="更新" disabled={Boolean(busy[id])} onClick={() => void run(id, () => installPlugin({ name: record.package.name, version: "latest" }), "插件已更新")}><RefreshCw className="size-4" /></Button>}
                 <AlertDialog><AlertDialogTrigger asChild><Button variant="ghost" size="icon-sm" className="text-destructive" aria-label="卸载" title="卸载" disabled={Boolean(busy[id])}><Trash2 className="size-4" /></Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>卸载插件？</AlertDialogTitle><AlertDialogDescription>已生成的内容会保留。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={() => void run(id, () => uninstallPlugin(id), "插件已卸载")}>卸载</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
             </> : null}
@@ -113,27 +121,27 @@ export function ConfigPlugins({ signal }: { signal: AbortSignal }) {
             <div className="flex items-center justify-between gap-2">
                 <TabsList variant="line" className="justify-start gap-6">
                     <TabsTrigger value="mine" className="flex-none">我的插件</TabsTrigger>
-                    <TabsTrigger value="install" className="flex-none">插件安装</TabsTrigger>
+                    {isAdmin ? <TabsTrigger value="install" className="flex-none">插件安装</TabsTrigger> : null}
                 </TabsList>
                 <div className="flex items-center gap-1">
                     {page === "mine" && adapter.localDirectory ? <Button variant="ghost" size="sm" onClick={() => void adapter.localDirectory!().then((directory) => copyText(pluginAiPrompt(directory), "已复制，发给你的 AI 助手并补充想要的插件")).catch((reason) => setError(getPluginErrorMessage(reason)))}><Copy className="size-4" />让 AI 帮我写插件</Button> : null}
                     {page === "mine" && adapter.localDirectory ? <Button variant="ghost" size="sm" disabled={Boolean(busy.reload)} onClick={() => void run("reload", refreshPlugins, "已重新加载本地插件")}><RefreshCw className="size-4" />重新加载本地插件</Button> : null}
-                    {page === "install" ? <Button variant="ghost" size="sm" onClick={() => setRegistryOpen(true)}><Settings2 className="size-4" />下载源设置</Button> : null}
+                    {isAdmin && page === "install" ? <Button variant="ghost" size="sm" onClick={() => setRegistryOpen(true)}><Settings2 className="size-4" />下载源设置</Button> : null}
                 </div>
             </div>
-        <Dialog open={registryOpen} onOpenChange={setRegistryOpen}>
+        {isAdmin ? <Dialog open={registryOpen} onOpenChange={setRegistryOpen}>
             <DialogContent>
                 <DialogHeader>
                     <DialogTitle>插件下载源</DialogTitle>
                     <DialogDescription>填写插件列表 index.json 的地址，安装和更新插件都按这个列表下载，一般无需修改。</DialogDescription>
                 </DialogHeader>
-                <Input aria-label="插件下载源" value={registry} disabled={Boolean(busy.registry)} onChange={(event) => { registryEdited.current = true; setRegistry(event.target.value); }} placeholder={DEFAULT_PLUGIN_REGISTRY} />
+                <Input aria-label="插件下载源" value={registry} disabled={Boolean(busy.registry)} onChange={(event) => { registryEdited.current = true; setRegistry(event.target.value); }} placeholder="https://example.com/index.json" />
                 <DialogFooter>
                     <Button variant="outline" onClick={() => setRegistryOpen(false)}>取消</Button>
                     <Button disabled={Boolean(busy.registry)} onClick={() => { registryEdited.current = true; void run("registry", async () => { await adapter.configure({ registry }); setSourceRevision((value) => value + 1); setRegistryOpen(false); }, "下载源已保存"); }}>保存</Button>
                 </DialogFooter>
             </DialogContent>
-        </Dialog>
+        </Dialog> : null}
             {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
             <TabsContent value="mine">
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-4">
@@ -158,12 +166,12 @@ export function ConfigPlugins({ signal }: { signal: AbortSignal }) {
                 </article>;
             }) : <div className="col-span-full flex flex-col items-center gap-2 rounded-xl border border-dashed border-current/15 px-6 py-14 text-center">
                 <Puzzle className="size-8 opacity-30" />
-                <p className="m-0 text-sm font-medium">还没有安装插件</p>
-                <p className="m-0 max-w-sm text-xs text-muted-foreground">到「插件安装」选择需要的插件，装好后可在这里启用、更新和设置。</p>
+                <p className="m-0 text-sm font-medium">{isAdmin ? "还没有安装插件" : "暂未开启任何画布插件"}</p>
+                <p className="m-0 max-w-sm text-xs text-muted-foreground">{isAdmin ? "到「插件安装」选择需要的插件，装好后可在这里启用、更新和设置。" : "管理员上传并开启画布插件后，可在这里按个人需要自由开启或关闭。"}</p>
             </div>}
         </div>
             </TabsContent>
-            <TabsContent value="install" className="space-y-6">
+            {isAdmin ? <TabsContent value="install" className="space-y-6">
         <div className="flex flex-wrap gap-2">
             <Input aria-label="插件包地址" className="min-w-48 flex-1" disabled={Boolean(busy.install)} placeholder="输入插件包地址，例如 https://example.com/canvas-plugin-xxx-1.0.0.tgz" value={spec} onChange={(event) => setSpec(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && spec && !busy.install) void install(); }} />
             <Button disabled={!spec || Boolean(busy.install)} onClick={() => void install()}><Download className="size-4" />{busy.install ? "正在安装…" : "安装"}</Button>
@@ -175,7 +183,7 @@ export function ConfigPlugins({ signal }: { signal: AbortSignal }) {
             <Button variant="outline" title="支持 .tgz 插件文件，最大 30 MB" disabled={Boolean(busy.install)} onClick={() => uploadInput.current?.click()}><Upload className="size-4" />上传插件包</Button>
         </div>
                 <PluginMarket key={sourceRevision} />
-            </TabsContent>
+            </TabsContent> : null}
         </Tabs>
     </div>;
 }
