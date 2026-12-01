@@ -16,7 +16,7 @@
     "dev:desktop": "pnpm --filter @infinite-canvas/desktop dev",
     "build:desktop": "pnpm --filter @infinite-canvas/desktop build",
     "typecheck": "node scripts/typecheck-guard.mjs",
-    "test:canvas-session": "node --import tsx --test packages/workbench/tests/ciyuan/*.test.ts",
+    "test:canvas-session": "pnpm --dir packages/workbench exec node --import tsx --test tests/ciyuan/*.test.ts",
     "build:canvas": "VITE_BASE=/canvas/ pnpm --filter @infinite-canvas/web build"
   },
   "devDependencies": {
