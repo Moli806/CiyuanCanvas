@@ -1,4 +1,4 @@
-import { CircleAlert, Database, HardDrive, Palette, Puzzle, Settings2, X } from "lucide-react";
+import { CircleAlert, Cloud, Database, HardDrive, Palette, Puzzle, Settings2, X } from "lucide-react";
 import { Dialog, Tabs } from "radix-ui";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -9,6 +9,7 @@ import { applicationBinding, pluginRegistry } from "@workbench/lib/plugins/regis
 import { usePluginStore } from "@workbench/stores/use-plugin-store";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { CanvasStorageSettings } from "@workbench/ciyuan/canvas-storage-dialog";
+import { PersonalWebdavSettings } from "@workbench/ciyuan/personal-webdav";
 import { workspaceConfigWrites } from "@workbench/stores/use-workspace-config-store";
 import { getModelConfigIssue, modelOptionLabel, useConfigStore, channelWrites } from "@workbench/stores/use-config-store";
 import { listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
@@ -25,6 +26,7 @@ const allTabs: SettingsTab[] = [
     { id: "builtin:plugins", title: "插件", icon: <Puzzle className="size-[18px]" />, page: true, Content: ConfigPlugins },
     { id: "builtin:local-storage", title: "本地存储", icon: <HardDrive className="size-[18px]" />, Content: ConfigLocalStorage },
     { id: "builtin:server-storage", title: "存储与保留", icon: <Database className="size-[18px]" />, Content: CanvasStorageSettings },
+    { id: "ciyuan:personal-backup", title: "个人网盘备份", icon: <Cloud className="size-[18px]" />, Content: PersonalWebdavSettings },
 ];
 
 function AppConfigPanel() {

@@ -54,6 +54,7 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 let queue: { projects: CanvasProject[]; deleted: string[] } | null = null;
 let syncController = new AbortController();
 let flushing: AbortController | null = null;
+let flushPromise: Promise<void> | null = null;
 let storeSyncStop: (() => void) | null = null;
 
 async function resolveStore(): Promise<SyncStoreApi> {
@@ -145,6 +146,27 @@ export async function flushCanvasSyncNow() {
     await flushCanvasSync();
 }
 
+export async function getCanvasCloudRevision(id: string): Promise<number | undefined> {
+    await ensureCloudMetaLoaded();
+    return cloudMeta.get(id)?.revision;
+}
+
+/** 强制排队并等待本轮（含在途同步之后的追赶同步）全部落云。 */
+export async function syncCanvasProjectsNow(projects: CanvasProject[], deletedIds: string[]) {
+    queue = { projects, deleted: deletedIds };
+    if (timer) {
+        clearTimeout(timer);
+        timer = null;
+    }
+    while (queue || flushPromise) {
+        if (flushPromise) {
+            await flushPromise;
+            continue;
+        }
+        await flushCanvasSync();
+    }
+}
+
 async function flushCanvasSync() {
     if (flushing || !queue) return;
     const controller = syncController;
@@ -154,62 +176,70 @@ async function flushCanvasSync() {
     queue = null;
     const pendingDeletes = new Set(current.deleted);
     let metaDirty = false;
-    try {
-        await ensureCloudMetaLoaded();
-        if (signal.aborted) return;
-
-        for (const id of current.deleted) {
+    let run!: Promise<void>;
+    run = (async () => {
+        try {
+            await ensureCloudMetaLoaded();
             if (signal.aborted) return;
-            if (confirmedDeletes.has(id)) continue;
-            try {
-                await deleteServerCanvasProject(id, signal);
+
+            for (const id of current.deleted) {
                 if (signal.aborted) return;
-                confirmedDeletes.add(id);
-                syncedUpdatedAt.delete(id);
-                if (cloudMeta.delete(id)) metaDirty = true;
-            } catch {
-                // 下次保存时继续重试删除。
+                if (confirmedDeletes.has(id)) continue;
+                try {
+                    await deleteServerCanvasProject(id, signal);
+                    if (signal.aborted) return;
+                    confirmedDeletes.add(id);
+                    syncedUpdatedAt.delete(id);
+                    if (cloudMeta.delete(id)) metaDirty = true;
+                } catch {
+                    // 下次保存时继续重试删除。
+                }
             }
-        }
 
-        for (const project of current.projects) {
-            if (signal.aborted) return;
-            if (pendingDeletes.has(project.id) || confirmedDeletes.has(project.id) || needsDownload.has(project.id) || legacyProjectIds.has(project.id)) continue;
-            const meta = cloudMeta.get(project.id);
-            if (meta?.updatedAt === project.updatedAt || syncedUpdatedAt.get(project.id) === project.updatedAt) continue;
-            try {
-                const saved = await saveServerCanvasProject(project.id, documentPayloadOf(project), signal, meta?.revision ?? 0);
+            for (const project of current.projects) {
                 if (signal.aborted) return;
-                syncedUpdatedAt.set(project.id, project.updatedAt);
-                if (typeof saved?.revision === "number" && saved.revision > 0) {
-                    const existing = cloudMeta.get(project.id);
-                    if (!existing || existing.revision <= saved.revision) {
-                        cloudMeta.set(project.id, { revision: saved.revision, updatedAt: project.updatedAt });
+                if (pendingDeletes.has(project.id) || confirmedDeletes.has(project.id) || needsDownload.has(project.id) || legacyProjectIds.has(project.id)) continue;
+                const meta = cloudMeta.get(project.id);
+                if (meta?.updatedAt === project.updatedAt || syncedUpdatedAt.get(project.id) === project.updatedAt) continue;
+                try {
+                    const saved = await saveServerCanvasProject(project.id, documentPayloadOf(project), signal, meta?.revision ?? 0);
+                    if (signal.aborted) return;
+                    syncedUpdatedAt.set(project.id, project.updatedAt);
+                    if (typeof saved?.revision === "number" && saved.revision > 0) {
+                        const existing = cloudMeta.get(project.id);
+                        if (!existing || existing.revision <= saved.revision) {
+                            cloudMeta.set(project.id, { revision: saved.revision, updatedAt: project.updatedAt });
+                            metaDirty = true;
+                        }
+                    }
+                } catch (error) {
+                    if (signal.aborted) return;
+                    if (error instanceof CiyuanCanvasProjectConflictError) {
+                        needsDownload.add(project.id);
+                    } else if (error instanceof CiyuanCanvasProjectDeletedError) {
+                        const store = await resolveStore();
+                        if (signal.aborted) return;
+                        applyConfirmedDeletions(store, [{ id: project.id, deletedAt: new Date().toISOString() }]);
                         metaDirty = true;
                     }
                 }
-            } catch (error) {
-                if (signal.aborted) return;
-                if (error instanceof CiyuanCanvasProjectConflictError) {
-                    needsDownload.add(project.id);
-                } else if (error instanceof CiyuanCanvasProjectDeletedError) {
-                    const store = await resolveStore();
-                    if (signal.aborted) return;
-                    applyConfirmedDeletions(store, [{ id: project.id, deletedAt: new Date().toISOString() }]);
-                    metaDirty = true;
-                }
+            }
+
+            if (metaDirty && !signal.aborted) {
+                await persistCloudMeta();
+            }
+        } finally {
+            if (flushing === controller) {
+                flushing = null;
+                if (flushPromise === run) flushPromise = null;
+                if (queue) void flushCanvasSync();
+            } else if (flushPromise === run) {
+                flushPromise = null;
             }
         }
-
-        if (metaDirty && !signal.aborted) {
-            await persistCloudMeta();
-        }
-    } finally {
-        if (flushing === controller) {
-            flushing = null;
-            if (queue) void flushCanvasSync();
-        }
-    }
+    })();
+    flushPromise = run;
+    await run;
 }
 
 /** 登出或切号时清空全部内存同步状态并中止在途请求。 */
@@ -217,6 +247,7 @@ export function resetCanvasSyncState() {
     syncController.abort();
     syncController = new AbortController();
     flushing = null;
+    flushPromise = null;
     if (timer) {
         clearTimeout(timer);
         timer = null;
