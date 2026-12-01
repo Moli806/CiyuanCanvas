@@ -1,6 +1,7 @@
 .next/
 out/
 node_modules/
+.pnpm-store/
 .env*
 !.env.example
 data/
@@ -8,11 +9,11 @@ data/
 *.tsbuildinfo
 .DS_Store
 .idea
-web/dist
+apps/web/dist
 
 **/dist
-web/public/plugins
-plugins/canvas/*/dist
-plugins/canvas/*/node_modules
-web/public/plugins
-web/public/templates/**/*.mp4
+packages/workbench/public/plugins
+plugins/*/dist
+plugins/*/node_modules
+packages/workbench/public/templates/**/*.mp4
+apps/cli/agent-instructions.md
