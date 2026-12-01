@@ -1,6 +1,7 @@
 import type { StoredOutputAudio, StoredOutputImage, StoredOutputVideo, WorkbenchVideoTask } from "@infinite-canvas/shared/sync-records";
 import type { AiConfig } from "@workbench/stores/use-config-store";
 import type { ReferenceImage } from "@workbench/types/image";
+import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
 import { normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@workbench/lib/audio-generation";
 
 export type CreateKind = "image" | "video" | "audio";
@@ -15,7 +16,8 @@ export type ImageLog = {
     id: string;
     generationId: string;
     sessionId?: string;
-    slots: { id: string; error?: string }[];
+    slots: { id: string; error?: string; requestId?: string }[];
+    requestIds?: string[];
     createdAt: number;
     title: string;
     prompt: string;
@@ -46,6 +48,8 @@ export type VideoLog = {
     model: string;
     config: VideoLogConfig;
     references: ReferenceImage[];
+    videoReferences?: ReferenceVideo[];
+    audioReferences?: ReferenceAudio[];
     durationMs: number;
     size: string;
     resolution: string;
@@ -116,11 +120,23 @@ export function sessionLogs(logs: CreateLog[], sessionId: string) {
     return logs.filter((log) => sessionIdOf(log) === sessionId).sort((left, right) => left.createdAt - right.createdAt);
 }
 
-export function buildImageLog(prompt: string, model: string, config: AiConfig, references: ReferenceImage[], sessionId: string, count: number): ImageLog {
+export function buildImageLog(
+    prompt: string,
+    model: string,
+    config: AiConfig,
+    references: ReferenceImage[],
+    sessionId: string,
+    count: number,
+    requestIds?: string[],
+): ImageLog {
     const id = crypto.randomUUID();
     return {
         kind: "image", id, generationId: crypto.randomUUID(), sessionId,
-        slots: Array.from({ length: count }, () => ({ id: crypto.randomUUID() })),
+        slots: Array.from({ length: count }, (_, index) => ({
+            id: crypto.randomUUID(),
+            ...(requestIds?.[index] ? { requestId: requestIds[index] } : {}),
+        })),
+        ...(requestIds?.length ? { requestIds } : {}),
         createdAt: Date.now(), title: prompt.slice(0, 18) || "未命名", prompt,
         time: new Date().toLocaleString("zh-CN", { hour12: false }),
         model,
@@ -132,9 +148,17 @@ export function buildImageLog(prompt: string, model: string, config: AiConfig, r
     };
 }
 
-export function buildVideoLog(prompt: string, model: string, config: AiConfig, references: ReferenceImage[], sessionId: string): VideoLog {
+export function buildVideoLog(
+    prompt: string,
+    model: string,
+    config: AiConfig,
+    references: ReferenceImage[],
+    sessionId: string,
+    videoReferences?: ReferenceVideo[],
+    audioReferences?: ReferenceAudio[],
+): VideoLog {
     const logConfig: VideoLogConfig = {
-        model: config.model, videoModel: config.videoModel, size: config.size,
+        model: config.model, videoModel: config.videoModel, size: config.videoSize || config.size,
         vquality: config.vquality, videoSeconds: config.videoSeconds,
         videoGenerateAudio: config.videoGenerateAudio, videoWatermark: config.videoWatermark,
         videoMode: config.videoMode === "reference" ? "reference" : "frames",
@@ -143,7 +167,10 @@ export function buildVideoLog(prompt: string, model: string, config: AiConfig, r
         kind: "video", id: crypto.randomUUID(), generationId: crypto.randomUUID(), sessionId,
         createdAt: Date.now(), title: prompt.slice(0, 18) || "未命名", prompt,
         time: new Date().toLocaleString("zh-CN", { hour12: false }),
-        model, config: logConfig, references, durationMs: 0,
+        model, config: logConfig, references,
+        ...(videoReferences?.length ? { videoReferences } : {}),
+        ...(audioReferences?.length ? { audioReferences } : {}),
+        durationMs: 0,
         size: logConfig.size, resolution: logConfig.vquality, seconds: logConfig.videoSeconds,
         status: "pending",
     };
@@ -175,5 +202,11 @@ export function serializeLog(log: CreateLog): CreateLog {
             images: log.images.map(({ dataUrl, ...image }) => image.storageKey ? image : { ...image, dataUrl }),
         };
     }
-    return { ...log, references: log.references.map(({ dataUrl, url, ...item }) => item.storageKey ? item : { ...item, dataUrl, url }), video: log.video?.storageKey ? { ...log.video, url: undefined } : log.video };
+    return {
+        ...log,
+        references: log.references.map(({ dataUrl, url, ...item }) => item.storageKey ? item : { ...item, dataUrl, url }),
+        ...(log.videoReferences?.length ? { videoReferences: log.videoReferences.map(({ url, ...item }) => item.storageKey ? item : { ...item, url }) } : {}),
+        ...(log.audioReferences?.length ? { audioReferences: log.audioReferences.map(({ url, ...item }) => item.storageKey ? item : { ...item, url }) } : {}),
+        video: log.video?.storageKey ? { ...log.video, url: undefined } : log.video,
+    };
 }

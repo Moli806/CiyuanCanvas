@@ -2,6 +2,9 @@ import { ModelExecutionError, modelAssetUrl, type ModelAsset } from "@infinite-c
 import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { fetchCanvasImageResult, getCiyuanModel, imageTransport, usesSourceVideoDuration, type CiyuanVideoSpec } from "@workbench/ciyuan/catalog";
+import { beginImageAttempt, finishImageAttempt, resolveAttemptAssets } from "@workbench/ciyuan/image-attempts";
+import { useCiyuanStore } from "@workbench/ciyuan/store";
 import { notifyCreateSessionsChanged } from "@workbench/lib/create-sessions-events";
 import { models } from "@workbench/services/api/models/runtime";
 import { requestAudioGeneration } from "@workbench/services/api/audio";
@@ -11,11 +14,12 @@ import type { VideoGenerationResult, VideoGenerationTask } from "@workbench/serv
 import { storage } from "@workbench/services/storage/runtime";
 import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
 import { registerMediaAsset } from "@workbench/stores/use-asset-store";
-import { boolConfig, channelWrites, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { boolConfig, channelWrites, getModelConfigIssue, modelOptionName, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { clampVideoSeconds } from "@workbench/lib/media-size";
-import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@workbench/components/video-settings-panel";
+import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@workbench/ciyuan/video-settings-panel";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import type { ReferenceImage } from "@workbench/types/image";
+import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
 import { buildAudioLog, buildImageLog, buildVideoLog, serializeLog, type AudioLog, type CreateLog, type ImageLog, type VideoLog } from "@workbench/services/create/logs";
 import { prepareImageResult } from "./image-result";
 import { prepareVideoResult, saveVideoChange, type VideoChange, type VideoDelivery } from "./video-result";
@@ -27,9 +31,44 @@ type RecordsApi = {
     remove: (ids: string[]) => void;
 };
 
-export type LogOptions = { prompt: string; sessionId: string; references: ReferenceImage[]; onStarted?: () => void; onLog?: (log: CreateLog) => void; overrides?: Partial<AiConfig> };
+export type LogOptions = {
+    prompt: string;
+    sessionId: string;
+    references: ReferenceImage[];
+    videos?: ReferenceVideo[];
+    audios?: ReferenceAudio[];
+    onStarted?: () => void;
+    onLog?: (log: CreateLog) => void;
+    overrides?: Partial<AiConfig>;
+};
 type ImageOutcome = { image: ImageLog["images"][number] } | { error: string };
 const savingVideoResults = new Set<string>();
+const IMAGE_REPLAY_MISSING_GRACE_MS = 90_000;
+const IMAGE_REPLAY_POLL_INTERVAL_MS = 10_000;
+
+function readExecutionError(error: unknown, fallback: string) {
+    if (error instanceof ModelExecutionError) return error.message;
+    if (error instanceof Error && error.message && error.name !== "AbortError") return error.message;
+    return fallback;
+}
+
+function abortableWait(ms: number, signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+        }
+        const timer = window.setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        const onAbort = () => {
+            window.clearTimeout(timer);
+            reject(new DOMException("Aborted", "AbortError"));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+}
 
 function applyImageOutcome(log: ImageLog, slotId: string, outcome: ImageOutcome, durationMs: number): ImageLog {
     const slots = log.slots.map((slot) => slot.id === slotId ? ("error" in outcome ? { ...slot, error: outcome.error } : { id: slot.id }) : slot);
@@ -41,25 +80,47 @@ function applyImageOutcome(log: ImageLog, slotId: string, outcome: ImageOutcome,
     };
 }
 
-function buildVideoConfig(config: AiConfig, model: string): AiConfig {
+function buildVideoConfig(config: AiConfig, model: string, videos?: ReferenceVideo[]): AiConfig {
+    const modelName = modelOptionName(model);
+    const spec = getCiyuanModel(modelName)?.video;
+    const videoMode = spec && !spec.frames ? "reference" : config.videoMode === "reference" ? "reference" : "frames";
+    const rawResolution = normalizeResolution(config.vquality);
+    const resolvedQuality =
+        spec && !spec.resolutions?.length
+            ? ""
+            : spec?.resolutions?.length && !spec.resolutions.some((value) => value.replace(/p$/i, "").toLowerCase() === rawResolution.toLowerCase())
+              ? normalizeResolution(spec.default_resolution)
+              : rawResolution;
+    const rawSize = config.videoSize || config.size || "auto";
+    const size = spec?.prompt_only || (spec && !spec.aspect_ratios?.length) ? "" : normalizeVideoSizeValue(rawSize, resolvedQuality || "720");
+    let videoSeconds = spec?.prompt_only ? "" : normalizeVideoSeconds(config.videoSeconds, spec, modelName, videoMode);
+    if (spec && usesSourceVideoDuration(spec) && videos?.[0]?.durationMs) {
+        const minSec = Math.max(1, Math.round(spec.min_seconds));
+        videoSeconds = String(Math.min(spec.max_seconds, Math.max(minSec, Math.round(videos[0].durationMs / 1000))));
+    }
     return {
-        ...config, model, videoModel: model,
-        size: normalizeVideoSizeValue(config.size),
-        videoSeconds: normalizeVideoSeconds(config.videoSeconds),
-        vquality: normalizeResolution(config.vquality),
+        ...config,
+        model,
+        videoModel: model,
+        size,
+        videoSize: size,
+        videoSeconds,
+        vquality: resolvedQuality,
         videoGenerateAudio: String(boolConfig(config.videoGenerateAudio, true)),
         videoWatermark: String(boolConfig(config.videoWatermark, false)),
-        videoMode: config.videoMode === "reference" ? "reference" : "frames",
+        videoMode,
     };
 }
 
-function normalizeVideoSeconds(value: string) {
-    if (String(value) === "-1") return "-1";
-    return clampVideoSeconds(value);
+function normalizeVideoSeconds(value: string, spec?: CiyuanVideoSpec, modelName?: string, videoMode?: string) {
+    if (String(value).trim() === "-1" && !spec) return "-1";
+    const isOminiFrames = Boolean(modelName && /^omini-/i.test(modelName) && spec?.frames && videoMode !== "reference");
+    const maxSeconds = isOminiFrames && spec ? Math.min(10, spec.max_seconds) : spec?.max_seconds;
+    return clampVideoSeconds(value, spec?.min_seconds, maxSeconds);
 }
 
 function normalizeResolution(value: string) {
-    return normalizeVideoResolutionValue(value);
+    return value ? normalizeVideoResolutionValue(value) : "";
 }
 
 export function useCreateGeneration(records: RecordsApi, pageSignal: { current: AbortController }, config: AiConfig) {
@@ -68,6 +129,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
     const unconfirmed = useRef(new Map<string, VideoDelivery>());
     const generating = useRef(false);
     const activeVideoLogs = useRef(new Set<string>());
+    const activeImageLogs = useRef(new Set<string>());
 
     const startSession = useCallback((sessionId: string) => setRunningSessions((value) => ({ ...value, [sessionId]: (value[sessionId] || 0) + 1 })), []);
     const finishSession = useCallback((sessionId: string) => setRunningSessions((value) => {
@@ -96,7 +158,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         else records.remove([log.id]);
     };
 
-    async function runImageLog(log: ImageLog, submit: ((slotId: string, signal: AbortSignal | undefined) => Promise<string>) | undefined, onStarted?: () => void) {
+    async function runImageLog(log: ImageLog, submit: ((slotId: string, requestId: string | undefined, signal: AbortSignal | undefined) => Promise<string>) | undefined, onStarted?: () => void) {
         const signal = pageSignal.current.signal;
         startSession(log.sessionId || "");
         records.upsert(log);
@@ -119,15 +181,21 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                 const started = performance.now();
                 let outcome: ImageOutcome;
                 try {
-                    const observation = log.tasks ? signal : undefined;
+                    const observation = log.tasks || slot.requestId ? signal : undefined;
                     observation?.throwIfAborted();
-                    const url = submit
-                        ? await submit(slot.id, observation)
+                    let url = submit
+                        ? await submit(slot.id, slot.requestId, observation)
                         : modelAssetUrl(((await models.tasks!.wait(slot.id, { signal, target: { page: "image", recordId: log.id } })).result as ModelAsset[])[0]);
+                    if (slot.requestId && submit) {
+                        const assets = await resolveAttemptAssets(slot.requestId, 1);
+                        if (assets[0]) url = assets[0];
+                        await finishImageAttempt(slot.requestId);
+                    }
                     outcome = { image: await prepareImageResult(slot.id, url, started, observation) };
                 } catch (error) {
-                    if (log.tasks && signal.aborted) return;
-                    const text = error instanceof ModelExecutionError ? error.message : "图片生成未完成，请检查生成设置后重试。";
+                    if ((log.tasks || slot.requestId) && signal.aborted) return;
+                    if (slot.requestId) await finishImageAttempt(slot.requestId);
+                    const text = readExecutionError(error, "图片生成未完成，请检查生成设置后重试。");
                     if (log.tasks && error instanceof ModelExecutionError && error.code === "MODEL_UNAVAILABLE") {
                         records.update(log.id, (current) => current.kind === "image" ? applyImageOutcome(current, slot.id, { error: text }, current.durationMs) : current);
                         return;
@@ -163,6 +231,107 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         }
     }
 
+    async function settlePendingImageLog(log: ImageLog) {
+        const signal = pageSignal.current.signal;
+        if (signal.aborted || activeImageLogs.current.has(log.id)) return;
+        const pendingSlots = log.slots.map((slot, index) => ({
+            slot,
+            requestId: slot.requestId || log.requestIds?.[index],
+        })).filter((entry) => !entry.slot.error && !log.images.some((image) => image.id === entry.slot.id));
+        if (!pendingSlots.length || pendingSlots.every((entry) => !entry.requestId)) return;
+
+        activeImageLogs.current.add(log.id);
+        startSession(log.sessionId || "");
+        try {
+            const replayTimeoutMs = (useCiyuanStore.getState().imageReplayTimeoutSeconds || 1800) * 1000;
+            const hardDeadline = Math.max(Date.now() + 5 * 60_000, log.createdAt + replayTimeoutMs + 2 * 60_000);
+            for (;;) {
+                if (signal.aborted) return;
+                const current = await readImageLog(log.id).catch(() => null);
+                if (!current || current.status !== "pending") return;
+
+                const rows = await Promise.all(
+                    pendingSlots.map(async (entry) => ({
+                        entry,
+                        row: entry.requestId ? await fetchCanvasImageResult(entry.requestId).catch(() => null) : null,
+                    })),
+                );
+                if (signal.aborted) return;
+
+                const missingPastGrace = Date.now() - log.createdAt > IMAGE_REPLAY_MISSING_GRACE_MS;
+                const stillWaiting = rows.some(({ entry, row }) => Boolean(entry.requestId) && (!row ? !missingPastGrace : row.status === "running"));
+                if (!stillWaiting) {
+                    const outcomes = await Promise.all(rows.map(async ({ entry, row }) => {
+                        if (row?.status === "completed" && row.assets[0]?.url) {
+                            const url = new URL(row.assets[0].url, window.location.origin).toString();
+                            try {
+                                const image = await prepareImageResult(entry.slot.id, url, log.createdAt, signal);
+                                return { slotId: entry.slot.id, outcome: { image } as ImageOutcome };
+                            } catch (error) {
+                                if (signal.aborted) throw error;
+                                return { slotId: entry.slot.id, outcome: { error: readExecutionError(error, "恢复生成结果失败") } as ImageOutcome };
+                            }
+                        }
+                        const message = row?.status === "failed"
+                            ? row.error || "图片生成未完成。"
+                            : !row
+                                ? "未在服务器找到对应生成记录，请求可能未成功发出。"
+                                : "图片生成未完成。";
+                        return { slotId: entry.slot.id, outcome: { error: message } as ImageOutcome };
+                    }));
+                    if (signal.aborted) return;
+
+                    const durationMs = Math.max(0, Date.now() - log.createdAt);
+                    const updated = await updateGenerationRecord<ImageLog>("image", log.id, log.generationId, (row) =>
+                        outcomes.reduce((acc, item) => applyImageOutcome(acc, item.slotId, item.outcome, durationMs), row),
+                    );
+                    if (updated) {
+                        await syncLog(log);
+                        for (const item of outcomes) {
+                            if ("image" in item.outcome) {
+                                await registerMediaAsset({
+                                    kind: "image",
+                                    storageKey: item.outcome.image.storageKey,
+                                    url: item.outcome.image.dataUrl,
+                                    width: item.outcome.image.width,
+                                    height: item.outcome.image.height,
+                                    bytes: item.outcome.image.bytes,
+                                    mimeType: item.outcome.image.mimeType,
+                                    title: log.title || "生成图片",
+                                    source: "创作",
+                                    metadata: { source: "create-page", prompt: log.prompt, recordId: log.id },
+                                }).catch((error) => console.error("[assets] register recovered image", error));
+                            }
+                        }
+                    }
+                    for (const entry of pendingSlots) {
+                        if (entry.requestId) await finishImageAttempt(entry.requestId);
+                    }
+                    return;
+                }
+
+                if (Date.now() > hardDeadline) {
+                    const durationMs = Math.max(0, Date.now() - log.createdAt);
+                    await updateGenerationRecord<ImageLog>("image", log.id, log.generationId, (row) =>
+                        pendingSlots.reduce((acc, entry) => applyImageOutcome(acc, entry.slot.id, { error: "页面已重新打开，等待生成结果超时。" }, durationMs), row),
+                    );
+                    await syncLog(log);
+                    for (const entry of pendingSlots) {
+                        if (entry.requestId) await finishImageAttempt(entry.requestId);
+                    }
+                    return;
+                }
+
+                await abortableWait(IMAGE_REPLAY_POLL_INTERVAL_MS, signal);
+            }
+        } catch (error) {
+            if (!signal.aborted) console.error("[create] resume image log", error);
+        } finally {
+            activeImageLogs.current.delete(log.id);
+            if (!signal.aborted) finishSession(log.sessionId || "");
+        }
+    }
+
     async function generateImage(options: LogOptions) {
         const activeConfig = { ...config, ...options.overrides };
         const model = activeConfig.imageModel || activeConfig.model;
@@ -170,12 +339,26 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             openConfigDialog(true, "builtin:channels", model);
             return;
         }
-        const count = Math.max(1, Math.min(10, Number(activeConfig.count) || 1));
-        const log = buildImageLog(options.prompt, model, activeConfig, options.references, options.sessionId, count);
+        const modelName = modelOptionName(model);
+        const imageSpec = getCiyuanModel(modelName)?.image;
+        if (options.references.length && imageSpec?.supports_edit === false) {
+            toast.error("当前模型只支持文字生图。使用参考图时，请选择支持图片编辑的模型。", workbenchMessageOptions.error);
+            return;
+        }
+        const maxCount = imageSpec?.max_count !== undefined ? Math.max(1, Math.min(10, imageSpec.max_count)) : 10;
+        const count = Math.max(1, Math.min(maxCount, Number(activeConfig.count) || 1));
+        const replayable = imageTransport(modelName) === "openai-image";
+        const attempts = replayable ? await Promise.all(Array.from({ length: count }, () => beginImageAttempt("workbench"))) : [];
+        const requestIds = attempts.map((attempt) => attempt.id);
+        const log = buildImageLog(options.prompt, model, { ...activeConfig, count: String(count) }, options.references, options.sessionId, count, requestIds);
         options.onLog?.(log);
         if (models.tasks) log.tasks = log.slots.map((slot) => ({ taskId: slot.id }));
-        await runImageLog(log, async (slotId, signal) => {
-            const requestOptions = log.tasks ? { taskId: slotId, signal, target: { page: "image" as const, recordId: log.id } } : undefined;
+        await runImageLog(log, async (slotId, requestId, signal) => {
+            const requestOptions = {
+                ...(log.tasks ? { taskId: slotId, target: { page: "image" as const, recordId: log.id } } : {}),
+                ...(requestId ? { requestId } : {}),
+                ...(signal ? { signal } : {}),
+            };
             const requestConfig = { ...activeConfig, model, count: "1" };
             const images = log.references.length
                 ? await requestEdit(requestConfig, options.prompt, log.references, requestOptions)
@@ -198,7 +381,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                     ? await waitForLocalVideo(log.taskId, { signal, resume: !justSubmitted, target: { page: "video", recordId: log.id } })
                     : await waitForVideoGenerationTask(async () => {
                         await channelWrites.flush();
-                        const next = buildVideoConfig({ ...useConfigStore.getState().config, ...log.config }, log.task!.model);
+                        const next = buildVideoConfig({ ...useConfigStore.getState().config, ...log.config }, log.task!.model, log.videoReferences);
                         if (await videoChannelFingerprint(next, log.task!.model, log.generationId) !== log.task!.channelFingerprint) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
                         return next;
                     }, log.task!, { signal }));
@@ -208,7 +391,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             } catch (error) {
                 if (signal.aborted && !received) return false;
                 const pending = Boolean(log.task && !isVideoTaskFailed(error)) || Boolean(log.taskId && (received || isLocalVideoPending(error)));
-                const detail = error instanceof ModelExecutionError ? error.message : "视频生成未完成，请检查生成设置后重试。";
+                const detail = readExecutionError(error, "视频生成未完成，请检查生成设置后重试。");
                 delivery = makeVideoDelivery(log, pending ? { status: "waiting", error: detail } : { status: "failed", error: detail });
             }
             const persisted = await deliverVideo(log, delivery);
@@ -256,9 +439,39 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             openConfigDialog(true, "builtin:channels", model);
             return;
         }
+        const modelName = modelOptionName(model);
+        const spec = getCiyuanModel(modelName)?.video;
+        if (!spec || spec.spec_required) {
+            toast.error(spec?.spec_required ? `${modelName} 待补充画布规格` : `词元画布未开放该视频模型：${modelName}`, workbenchMessageOptions.error);
+            return;
+        }
+        const videos = options.videos || [];
+        const audios = options.audios || [];
+        if (!options.prompt.trim() && !spec.prompt_optional) {
+            toast.error("请输入视频提示词", workbenchMessageOptions.error);
+            return;
+        }
+        if (spec.requires_all_refs && (!options.references.length || !videos.length || !audios.length)) {
+            toast.error("该模型需要同时提供参考图、参考视频和参考音频", workbenchMessageOptions.error);
+            return;
+        }
+        const framesMode = Boolean(spec.frames && activeConfig.videoMode !== "reference");
+        if (framesMode && options.references.length !== 2) {
+            toast.error("首尾帧模式需要上传 2 张参考图（首帧和尾帧）", workbenchMessageOptions.error);
+            return;
+        }
+        if (framesMode && (videos.length || audios.length)) {
+            toast.error("首尾帧模式不支持参考视频或参考音频", workbenchMessageOptions.error);
+            return;
+        }
+        const minVideos = spec.min_videos ?? (spec.prompt_optional ? 1 : 0);
+        if (options.references.length < (spec.min_images ?? 0) || videos.length < minVideos) {
+            toast.error(`${modelName} 至少需要 ${spec.min_images ?? 0} 张参考图和 ${minVideos} 个参考视频`, workbenchMessageOptions.error);
+            return;
+        }
         if (generating.current) return;
-        const requestConfig = buildVideoConfig({ ...activeConfig, size: activeConfig.videoSize }, model);
-        const log = buildVideoLog(options.prompt, model, requestConfig, options.references, options.sessionId);
+        const requestConfig = buildVideoConfig({ ...activeConfig, size: activeConfig.videoSize }, model, videos);
+        const log = buildVideoLog(options.prompt, model, requestConfig, options.references, options.sessionId, videos, audios);
         options.onLog?.(log);
         generating.current = true;
         startSession(log.sessionId || "");
@@ -275,11 +488,11 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             const fingerprint = taskId ? undefined : await videoChannelFingerprint(requestConfig, requestConfig.model, log.generationId);
             let task: VideoGenerationTask;
             try {
-                task = await createVideoGenerationTask(requestConfig, options.prompt, options.references, { signal, taskId, target: { page: "video", recordId: log.id } });
+                task = await createVideoGenerationTask(requestConfig, options.prompt, options.references, { signal, taskId, videos, audios, target: { page: "video", recordId: log.id } });
             } catch (error) {
                 if (signal?.aborted) return;
                 const pending = models.tasks && isLocalVideoPending(error);
-                const detail = error instanceof ModelExecutionError ? error.message : "视频生成未完成，请检查生成设置后重试。";
+                const detail = readExecutionError(error, "视频生成未完成，请检查生成设置后重试。");
                 await deliverVideo(log, makeVideoDelivery(log, pending ? { status: "waiting", error: detail } : { status: "failed", error: detail }));
                 toast.error(detail, workbenchMessageOptions.error);
                 return;
@@ -354,8 +567,13 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
     function resume(log: CreateLog) {
         if (log.status !== "pending" || submittingRecords.has(log.id) || unconfirmed.current.has(log.id)) return;
         if (log.kind === "image") {
-            if (!log.tasks?.length || !models.tasks) return;
-            void runImageLog(log, undefined);
+            if (log.tasks?.length && models.tasks) {
+                void runImageLog(log, undefined);
+                return;
+            }
+            if (log.requestIds?.length || log.slots.some((slot) => Boolean(slot.requestId))) {
+                void settlePendingImageLog(log);
+            }
             return;
         }
         if (log.kind === "audio") return;

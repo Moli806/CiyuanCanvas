@@ -1,120 +1,459 @@
-import { BookOpen, FolderPlus, LoaderCircle, Plus, Send, SlidersHorizontal, Square, X } from "lucide-react";
-import { useId, useRef, type ReactNode } from "react";
+import { AlertTriangle, BookOpen, Film, FolderPlus, LoaderCircle, Music, Plus, Send, SlidersHorizontal, Sparkles, Square, X } from "lucide-react";
+import { useId, useMemo, useRef, type ReactNode } from "react";
 import { motion } from "motion/react";
+
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin-sdk/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
+import { getCiyuanModel, usesSourceVideoDuration, type CiyuanVideoSpec } from "@workbench/ciyuan/catalog";
+import { CiyuanImageSettingsPanel, imageSizeLabel } from "@workbench/ciyuan/image-settings-panel";
+import { CIYUAN_PRICE_UNIT_LABELS, CiyuanModelPicker, type ModelPickerPricingContext } from "@workbench/ciyuan/model-picker";
+import { formatModelUnitPrice, formatMultiplier, formatRmb, resolveModelPrice } from "@workbench/ciyuan/pricing";
+import { useCiyuanStore } from "@workbench/ciyuan/store";
+import { CiyuanVideoSettingsPanel, normalizeVideoResolutionValue, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbench/ciyuan/video-settings-panel";
 import { AudioSettingsPanel } from "@workbench/components/audio-settings-panel";
-import { CreateAgentSettings } from "./create-agent-settings";
-import { ImageSettingsPanel, imageSizeLabel } from "@workbench/components/image-settings-panel";
 import { ImageThumbnail } from "@workbench/components/image-thumbnail";
-import { ModelPicker } from "@workbench/components/model-picker";
-import { VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbench/components/video-settings-panel";
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/lib/audio-generation";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
-import { useThemeStore } from "@workbench/stores/use-theme-store";
-import type { AiConfig } from "@workbench/stores/use-config-store";
-import type { ReferenceImage } from "@workbench/types/image";
+import { formatDuration } from "@workbench/lib/image-utils";
+import { clampVideoSeconds, imageSizePresets } from "@workbench/lib/media-size";
 import type { CreateMode } from "@workbench/services/create/logs";
+import { modelOptionName, selectableModelsByCapability, type AiConfig } from "@workbench/stores/use-config-store";
+import { useThemeStore } from "@workbench/stores/use-theme-store";
+import type { ReferenceImage } from "@workbench/types/image";
+import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
+import { CreateAgentSettings } from "./create-agent-settings";
 import { CreationPromptEditor } from "./create-prompt-editor";
 
-const createTypes = [["agent", "Agent 模式", "Agent"], ["image", "图片创作", "图片"], ["video", "视频创作", "视频"], ["audio", "音频创作", "音频"]] as const;
+const createTypes = [
+    ["agent", "Agent 模式", "Agent"],
+    ["image", "图片创作", "图片"],
+    ["video", "视频创作", "视频"],
+    ["audio", "音频创作", "音频"],
+] as const;
 
 type UpdateAiConfig = <K extends Exclude<keyof AiConfig, "channels">>(key: K, value: AiConfig[K]) => unknown;
 
-export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, references, running, config, updateConfig, onGenerate, onAddFiles, onRemoveReference, onPreviewReference, onOpenPrompts, onOpenAssets, openConfigDialog, onStop, inline = false }: {
+export type VideoReferenceLimits = {
+    images: number;
+    videos: number;
+    audios: number;
+    total?: number;
+};
+
+export function getVideoReferenceLimits(spec: CiyuanVideoSpec | undefined, framesMode: boolean): VideoReferenceLimits {
+    if (!spec) return { images: 10, videos: 0, audios: 0 };
+    if (spec.prompt_only || spec.spec_required) return { images: 0, videos: 0, audios: 0 };
+    if (framesMode) return { images: Math.min(2, spec.max_images), videos: 0, audios: 0 };
+    return { images: spec.max_images, videos: spec.max_videos, audios: spec.max_audios, total: spec.max_total_refs };
+}
+
+export function CreateComposer({
+    type,
+    onTypeChange,
+    prompt,
+    onPromptChange,
+    references,
+    videoReferences = [],
+    audioReferences = [],
+    running,
+    config,
+    modelValue,
+    unavailableModel,
+    updateConfig,
+    onSelectModel,
+    onGenerate,
+    onAddFiles,
+    onAddVideoFiles,
+    onAddAudioFiles,
+    onRemoveReference,
+    onRemoveVideoReference,
+    onRemoveAudioReference,
+    onPreviewReference,
+    onOpenPrompts,
+    onOpenPromptOptimizer,
+    onOpenAssets,
+    openConfigDialog,
+    onStop,
+    inline = false,
+}: {
     type: CreateMode;
     onTypeChange: (type: CreateMode) => void;
     prompt: string;
     onPromptChange: (prompt: string) => void;
     references: ReferenceImage[];
+    videoReferences?: ReferenceVideo[];
+    audioReferences?: ReferenceAudio[];
     running: boolean;
     config: AiConfig;
+    modelValue?: string;
+    unavailableModel?: string;
     updateConfig: UpdateAiConfig;
+    onSelectModel?: (model: string) => void;
     onGenerate: () => void;
     onAddFiles: (files: File[]) => void;
+    onAddVideoFiles?: (files: File[]) => void;
+    onAddAudioFiles?: (files: File[]) => void;
     onRemoveReference: (id: string) => void;
+    onRemoveVideoReference?: (id: string) => void;
+    onRemoveAudioReference?: (id: string) => void;
     onPreviewReference: (reference: ReferenceImage, references?: ReferenceImage[]) => void;
     onOpenPrompts: () => void;
+    onOpenPromptOptimizer?: () => void;
     onOpenAssets: () => void;
     openConfigDialog: (shouldPromptContinue?: boolean) => void;
     onStop?: () => void;
     inline?: boolean;
 }) {
     const fileInput = useRef<HTMLInputElement>(null);
+    const videoInput = useRef<HTMLInputElement>(null);
+    const audioInput = useRef<HTMLInputElement>(null);
     // 输入框会在空白页和底部之间换位，按实例区分滑动指示条，避免跨位置飞入。
     const typeIndicatorId = useId();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const disabled = !prompt || running;
-    const summary = type === "agent" ? "" : type === "image"
-        ? `${imageSizeLabel(config.size).replace(/^(\d+)k/i, "$1K")} · ${Math.max(1, Math.min(10, Number(config.count) || 1))} 张`
-        : type === "video"
-            ? `${videoResolutionLabel(config.vquality)} · ${videoSizeLabel(config.videoSize)} · ${videoSecondsLabel(config.videoSeconds)}`
-            : `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
+
+    const pricingMap = useCiyuanStore((state) => state.pricing);
+    const groupRatios = useCiyuanStore((state) => state.groupRatios);
+    const autoGroups = useCiyuanStore((state) => state.autoGroups);
+    const userGroup = useCiyuanStore((state) => state.user?.group);
+
+    const hasAudioModels = selectableModelsByCapability(config, "audio").length > 0;
+    const visibleCreateTypes = useMemo(
+        () => (hasAudioModels ? createTypes : createTypes.filter(([value]) => value !== "audio")),
+        [hasAudioModels],
+    );
+
     const modelKey = type === "agent" ? "textModel" : type === "image" ? "imageModel" : type === "video" ? "videoModel" : "audioModel";
+    const activeModelValue = modelValue !== undefined ? modelValue : (type === "agent" ? config.textModel : config[modelKey] || config.model);
+    const activeModelName = modelOptionName(activeModelValue || "");
+    const ciyuanModel = getCiyuanModel(activeModelName);
+    const imageSpec = type === "image" ? ciyuanModel?.image : undefined;
+    const videoSpec = type === "video" ? ciyuanModel?.video : undefined;
+
+    const supportsImageEdit = type !== "image" || imageSpec?.supports_edit !== false;
+    const framesMode = Boolean(type === "video" && videoSpec?.frames && config.videoMode !== "reference");
+    const videoLimits = useMemo(() => getVideoReferenceLimits(videoSpec, framesMode), [videoSpec, framesMode]);
+    const hasReferenceVideo = Boolean(type === "video" && !framesMode && videoReferences.length > 0);
+    const activeResolution = normalizeVideoResolutionValue(config.vquality) || videoSpec?.default_resolution || "";
+
+    const isOminiFrames = Boolean(type === "video" && /^omini-/i.test(activeModelName) && videoSpec?.frames && config.videoMode !== "reference");
+    const maxVideoSeconds = isOminiFrames && videoSpec ? Math.min(10, videoSpec.max_seconds) : videoSpec?.max_seconds;
+    const sourceDurationSeconds =
+        type === "video" && videoSpec && usesSourceVideoDuration(videoSpec) && videoReferences[0]?.durationMs
+            ? Math.min(videoSpec.max_seconds, Math.max(Math.max(1, Math.round(videoSpec.min_seconds)), Math.round(videoReferences[0].durationMs / 1000)))
+            : undefined;
+    const billedSeconds =
+        type !== "video"
+            ? undefined
+            : usesSourceVideoDuration(videoSpec)
+              ? sourceDurationSeconds
+              : videoSpec?.prompt_only
+                ? undefined
+                : Number(clampVideoSeconds(config.videoSeconds || "6", videoSpec?.min_seconds, maxVideoSeconds)) || undefined;
+
+    const imageCount = Math.max(1, Math.min(10, imageSpec?.max_count ?? 10, Number(config.count) || 1));
+    const imagePricingParams = useMemo(() => {
+        if (type !== "image") return undefined;
+        const rawSize = (config.size || "").trim();
+        const resolvedSize = imageSizePresets["1k"][rawSize] || rawSize;
+        const quality = (config.quality || "").trim().toLowerCase();
+        const background = (config.background || "").trim().toLowerCase() === "transparent" ? "transparent" : (config.background || "").trim();
+        return {
+            ...(resolvedSize ? { size: resolvedSize } : {}),
+            ...(quality ? { quality } : {}),
+            ...(background ? { background } : {}),
+            n: imageCount,
+        };
+    }, [type, config.size, config.quality, config.background, imageCount]);
+
+    const pricingContext: ModelPickerPricingContext | undefined = useMemo(() => {
+        if (type === "image") return { showTriggerPrice: false, showDropdownPrice: true, params: imagePricingParams };
+        if (type === "video") return { showTriggerPrice: false, showDropdownPrice: true, hasReferenceVideo, resolution: activeResolution };
+        return undefined;
+    }, [type, imagePricingParams, hasReferenceVideo, activeResolution]);
+
+    const activeModelPrice = useMemo(() => {
+        if ((type !== "image" && type !== "video") || !activeModelName) return null;
+        return resolveModelPrice(pricingMap[activeModelName], {
+            capability: type,
+            count: type === "image" ? imageCount : undefined,
+            hasReferenceVideo: type === "video" ? hasReferenceVideo : undefined,
+            resolution: type === "video" ? activeResolution : undefined,
+            seconds: type === "video" ? billedSeconds : undefined,
+            userGroup,
+            groupRatios,
+            autoGroups,
+            params: type === "image" ? imagePricingParams : undefined,
+            spec: ciyuanModel,
+        });
+    }, [type, activeModelName, pricingMap, imageCount, hasReferenceVideo, activeResolution, billedSeconds, userGroup, groupRatios, autoGroups, imagePricingParams, ciyuanModel]);
+
+    const totalVideoRefs = references.length + videoReferences.length + audioReferences.length;
+    const totalRoomLeft = type === "video" && videoLimits.total ? Math.max(0, videoLimits.total - totalVideoRefs) : Number.POSITIVE_INFINITY;
+    const canAddImages =
+        type === "video"
+            ? videoLimits.images > references.length && totalRoomLeft > 0
+            : type === "image"
+              ? supportsImageEdit
+              : true;
+    const canAddVideos = Boolean(type === "video" && onAddVideoFiles && videoLimits.videos > videoReferences.length && totalRoomLeft > 0);
+    const canAddAudios = Boolean(type === "video" && onAddAudioFiles && videoLimits.audios > audioReferences.length && totalRoomLeft > 0);
+    const showMediaStrip = type !== "audio" && (type !== "video" || videoLimits.images > 0 || videoLimits.videos > 0 || videoLimits.audios > 0 || references.length > 0 || videoReferences.length > 0 || audioReferences.length > 0);
+
+    const framesMissing = Boolean(type === "video" && framesMode && references.length !== 2);
+    const omniReferenceMissing = Boolean(type === "video" && videoSpec?.requires_all_refs && (!references.length || !videoReferences.length || !audioReferences.length));
+    const minVideosRequired = videoSpec ? (videoSpec.min_videos ?? (videoSpec.prompt_optional ? 1 : 0)) : 0;
+    const requiredVideoRefsMissing = Boolean(
+        type === "video" && videoSpec && (references.length < (videoSpec.min_images ?? 0) || videoReferences.length < minVideosRequired),
+    );
+    const editUnsupportedConflict = Boolean(type === "image" && !supportsImageEdit && references.length > 0);
+    const specBlocked = Boolean(type === "video" && videoSpec?.spec_required);
+    const promptRequired = !(type === "video" && videoSpec?.prompt_optional);
+
+    const validationHint = unavailableModel
+        ? `当前账号无法使用模型「${unavailableModel}」，请先重新选择其他模型后再生成。`
+        : specBlocked
+          ? "当前视频模型待补充画布规格，暂不可提交。"
+          : editUnsupportedConflict
+            ? "当前图片模型不支持参考图编辑，请移除参考图或更换模型。"
+            : omniReferenceMissing
+              ? "当前模型需要同时提供参考图、参考视频和参考音频。"
+              : framesMissing
+                ? "首尾帧模式需要上传正好 2 张参考图（首帧和尾帧）。"
+                : requiredVideoRefsMissing
+                  ? `当前模型至少需要 ${videoSpec?.min_images ?? 0} 张参考图和 ${minVideosRequired} 个参考视频。`
+                  : "";
+
+    const disabled =
+        running ||
+        Boolean(unavailableModel) ||
+        !activeModelValue ||
+        (promptRequired && !prompt.trim()) ||
+        editUnsupportedConflict ||
+        specBlocked ||
+        omniReferenceMissing ||
+        framesMissing ||
+        requiredVideoRefsMissing;
+
+    const summary =
+        type === "agent"
+            ? ""
+            : type === "image"
+              ? `${imageSizeLabel(config.size).replace(/^(\d+)k/i, "$1K")} · ${imageCount} 张`
+              : type === "video"
+                ? videoSpec?.spec_required
+                    ? "待补充规格"
+                    : videoSpec?.prompt_only
+                      ? "默认参数"
+                      : [
+                            videoResolutionLabel(config.vquality),
+                            videoSpec?.aspect_ratios?.length ? videoSizeLabel(config.videoSize) : "",
+                            usesSourceVideoDuration(videoSpec) ? "按源视频时长" : videoSecondsLabel(billedSeconds ? String(billedSeconds) : config.videoSeconds),
+                            videoModeLabel(videoSpec && !videoSpec.frames ? "reference" : config.videoMode),
+                        ]
+                            .filter(Boolean)
+                            .join(" · ")
+                : `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
+
+    const handleModelChange = (model: string) => {
+        if (onSelectModel) onSelectModel(model);
+        else updateConfig(modelKey, model);
+    };
+
+    const showPromptOptimizer = Boolean(onOpenPromptOptimizer && (type === "image" || type === "video") && !videoSpec?.prompt_optional);
+
     return (
         <div className={inline ? "relative w-full" : "pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-3 pt-12 sm:px-6 sm:pb-5"}>
             <div className="pointer-events-auto mx-auto max-w-[1000px] rounded-[24px] border bg-card px-3 pb-3 pt-3 sm:px-4 shadow-[0_16px_50px_rgba(0,0,0,0.09)]">
-                <div
-                    className="flex min-h-[84px] items-center gap-3 overflow-x-auto px-1 py-2"
-                    onDragOver={(event) => event.preventDefault()}
-                    onDrop={(event) => {
-                        event.preventDefault();
-                        onAddFiles(Array.from(event.dataTransfer.files));
-                    }}
-                >
-                    <button
-                        type="button"
-                        className="grid h-[72px] w-14 shrink-0 -rotate-6 place-items-center rounded-sm border border-dashed bg-muted/60 text-muted-foreground transition hover:rotate-0 hover:bg-muted hover:text-foreground"
-                        onClick={() => fileInput.current?.click()}
+                {showMediaStrip ? (
+                    <div
+                        className="flex min-h-[84px] items-center gap-3 overflow-x-auto px-1 py-2"
+                        onDragOver={(event) => event.preventDefault()}
+                        onDrop={(event) => {
+                            event.preventDefault();
+                            const dropped = Array.from(event.dataTransfer.files);
+                            const images = dropped.filter((file) => file.type.startsWith("image/"));
+                            const videos = dropped.filter((file) => file.type.startsWith("video/"));
+                            const audios = dropped.filter((file) => file.type.startsWith("audio/"));
+                            if (images.length && canAddImages) onAddFiles(images);
+                            if (videos.length && canAddVideos) onAddVideoFiles?.(videos);
+                            if (audios.length && canAddAudios) onAddAudioFiles?.(audios);
+                        }}
                     >
-                        <Plus className="size-5" />
-                        <span className="sr-only">添加参考图</span>
-                    </button>
-                    <TooltipProvider delayDuration={120}>
-                        {references.map((item, index) => (
-                            <Tooltip key={item.id}>
-                                <TooltipTrigger asChild>
-                                    <div className="group relative h-[72px] w-14 shrink-0 overflow-hidden rounded-sm border">
-                                        <button type="button" className="block size-full cursor-zoom-in" aria-label={`查看${item.name}`} onClick={() => onPreviewReference(item, references)}>
+                        {type !== "video" || videoLimits.images > 0 ? (
+                            <button
+                                type="button"
+                                disabled={!canAddImages}
+                                title={
+                                    !supportsImageEdit
+                                        ? "当前模型不支持参考图编辑"
+                                        : type === "video" && !canAddImages
+                                          ? `参考图已达上限 (${references.length}/${videoLimits.images})`
+                                          : "添加参考图"
+                                }
+                                className="grid h-[72px] w-14 shrink-0 -rotate-6 place-items-center rounded-sm border border-dashed bg-muted/60 text-muted-foreground transition hover:rotate-0 hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:rotate-[-6deg]"
+                                onClick={() => fileInput.current?.click()}
+                            >
+                                <Plus className="size-5" />
+                                <span className="sr-only">添加参考图</span>
+                            </button>
+                        ) : null}
+                        {type === "video" && onAddVideoFiles && videoLimits.videos > 0 ? (
+                            <button
+                                type="button"
+                                disabled={!canAddVideos}
+                                title={!canAddVideos ? `参考视频已达上限 (${videoReferences.length}/${videoLimits.videos})` : "添加参考视频"}
+                                className="flex h-[72px] w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-sm border border-dashed bg-muted/60 text-[10px] text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                                onClick={() => videoInput.current?.click()}
+                            >
+                                <Film className="size-4" />
+                                <span>视频</span>
+                            </button>
+                        ) : null}
+                        {type === "video" && onAddAudioFiles && videoLimits.audios > 0 ? (
+                            <button
+                                type="button"
+                                disabled={!canAddAudios}
+                                title={!canAddAudios ? `参考音频已达上限 (${audioReferences.length}/${videoLimits.audios})` : "添加参考音频"}
+                                className="flex h-[72px] w-14 shrink-0 flex-col items-center justify-center gap-1 rounded-sm border border-dashed bg-muted/60 text-[10px] text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                                onClick={() => audioInput.current?.click()}
+                            >
+                                <Music className="size-4" />
+                                <span>音频</span>
+                            </button>
+                        ) : null}
+                        <TooltipProvider delayDuration={120}>
+                            {references.map((item, index) => (
+                                <Tooltip key={item.id}>
+                                    <TooltipTrigger asChild>
+                                        <div className="group relative h-[72px] w-14 shrink-0 overflow-hidden rounded-sm border">
+                                            <button type="button" className="block size-full cursor-zoom-in" aria-label={`查看${item.name}`} onClick={() => onPreviewReference(item, references)}>
+                                                {item.storageKey
+                                                    ? <ImageThumbnail storageKey={item.storageKey} alt={item.name} className="size-full" />
+                                                    : item.url || item.dataUrl ? <img src={item.url || item.dataUrl} alt={item.name} className="size-full object-cover" /> : null}
+                                            </button>
+                                            {framesMode ? (
+                                                <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-black/65 px-1 py-0.5 text-[10px] leading-none text-white">
+                                                    {index === 0 ? "首帧" : index === 1 ? "尾帧" : index + 1}
+                                                </span>
+                                            ) : null}
+                                            <button type="button" className="absolute right-1 top-1 rounded-full bg-background/90 p-1 text-foreground opacity-0 shadow-sm transition group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onRemoveReference(item.id)}>
+                                                <X className="size-3" />
+                                                <span className="sr-only">移除参考图</span>
+                                            </button>
+                                        </div>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="top" sideOffset={8} className="border-0 bg-transparent p-0 text-inherit shadow-none [&>svg]:hidden">
+                                        <div className="overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-xl">
                                             {item.storageKey
-                                                ? <ImageThumbnail storageKey={item.storageKey} alt={item.name} className="size-full" />
-                                                : item.url || item.dataUrl ? <img src={item.url || item.dataUrl} alt={item.name} className="size-full object-cover" /> : null}
-                                        </button>
-                                        <button type="button" className="absolute right-1 top-1 rounded-full bg-background/90 p-1 text-foreground opacity-0 shadow-sm transition group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onRemoveReference(item.id)}>
-                                            <X className="size-3" />
-                                            <span className="sr-only">移除参考图</span>
-                                        </button>
-                                    </div>
-                                </TooltipTrigger>
-                                <TooltipContent side="top" sideOffset={8} className="border-0 bg-transparent p-0 text-inherit shadow-none [&>svg]:hidden">
-                                    <div className="overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-xl">
-                                        {item.storageKey
-                                            ? <ImageThumbnail storageKey={item.storageKey} alt={item.name} className="size-32" />
-                                            : item.url || item.dataUrl ? <img src={item.url || item.dataUrl} alt={item.name} className="size-32 object-cover" /> : null}
-                                        <div className="max-w-32 truncate border-t px-2 py-1 text-[11px]">图片{index + 1} · {item.name}</div>
-                                    </div>
-                                </TooltipContent>
-                            </Tooltip>
+                                                ? <ImageThumbnail storageKey={item.storageKey} alt={item.name} className="size-32" />
+                                                : item.url || item.dataUrl ? <img src={item.url || item.dataUrl} alt={item.name} className="size-32 object-cover" /> : null}
+                                            <div className="max-w-32 truncate border-t px-2 py-1 text-[11px]">图片{index + 1} · {item.name}</div>
+                                        </div>
+                                    </TooltipContent>
+                                </Tooltip>
+                            ))}
+                        </TooltipProvider>
+                        {videoReferences.map((item, index) => (
+                            <div key={item.id} className="group relative h-[72px] w-24 shrink-0 overflow-hidden rounded-sm border bg-black">
+                                {item.url ? <video src={item.url} className="size-full object-cover" muted playsInline preload="metadata" /> : null}
+                                <span className="pointer-events-none absolute left-1 top-1 rounded bg-black/65 px-1 py-0.5 text-[10px] leading-none text-white">
+                                    视频{index + 1}
+                                </span>
+                                {item.durationMs ? (
+                                    <span className="pointer-events-none absolute bottom-1 right-1 rounded bg-black/65 px-1 py-0.5 text-[10px] leading-none text-white">
+                                        {formatDuration(item.durationMs)}
+                                    </span>
+                                ) : null}
+                                {onRemoveVideoReference ? (
+                                    <button type="button" className="absolute right-1 top-1 rounded-full bg-background/90 p-1 text-foreground opacity-0 shadow-sm transition group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onRemoveVideoReference(item.id)}>
+                                        <X className="size-3" />
+                                        <span className="sr-only">移除参考视频</span>
+                                    </button>
+                                ) : null}
+                            </div>
                         ))}
-                    </TooltipProvider>
-                </div>
+                        {audioReferences.map((item) => (
+                            <div key={item.id} className="group relative flex h-[72px] w-36 shrink-0 flex-col justify-between rounded-sm border bg-muted/50 p-2">
+                                <div className="flex min-w-0 items-center gap-1 text-xs">
+                                    <Music className="size-3.5 shrink-0 text-muted-foreground" />
+                                    <span className="truncate">{item.name}</span>
+                                </div>
+                                <span className="text-[10px] text-muted-foreground">{item.durationMs ? formatDuration(item.durationMs) : "参考音频"}</span>
+                                {onRemoveAudioReference ? (
+                                    <button type="button" className="absolute right-1 top-1 rounded-full bg-background/90 p-1 text-foreground opacity-0 shadow-sm transition group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onRemoveAudioReference(item.id)}>
+                                        <X className="size-3" />
+                                        <span className="sr-only">移除参考音频</span>
+                                    </button>
+                                ) : null}
+                            </div>
+                        ))}
+                    </div>
+                ) : null}
                 <CreationPromptEditor
                     value={prompt}
                     references={references}
-                    placeholder={type === "agent" ? "描述你想完成的任务，Agent 会先给出生成卡片，确认后再生成…" : type === "image" ? "描述画面主体、风格、构图、光线和用途，输入 @ 引用参考图…" : type === "video" ? "描述镜头运动、主体动作、场景氛围和画面风格，输入 @ 引用参考图…" : "描述要生成的声音内容、语气和用途，例如温暖自然的中文旁白…"}
+                    placeholder={
+                        type === "agent"
+                            ? "描述你想完成的任务，Agent 会先给出生成卡片，确认后再生成…"
+                            : type === "image"
+                              ? "描述画面主体、风格、构图、光线和用途，输入 @ 引用参考图…"
+                              : type === "video"
+                                ? videoSpec?.prompt_optional
+                                    ? "当前模型可选填写提示词，上传参考视频后可直接生成…"
+                                    : "描述镜头运动、主体动作、场景氛围和画面风格，输入 @ 引用参考图…"
+                                : "描述要生成的声音内容、语气和用途，例如温暖自然的中文旁白…"
+                    }
                     onChange={onPromptChange}
-                    onSubmit={onGenerate}
+                    onSubmit={disabled ? () => undefined : onGenerate}
                 />
-                <div className="mt-1.5 flex items-center gap-1.5 sm:flex-wrap sm:gap-2">
+                {validationHint ? (
+                    <div role="status" className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700 dark:text-amber-300">
+                        <AlertTriangle className="size-3.5 shrink-0" />
+                        <span>{validationHint}</span>
+                    </div>
+                ) : null}
+                {activeModelPrice && (type === "image" || type === "video") ? (
+                    <div
+                        className={cn(
+                            "mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg border px-3 py-1.5 text-xs",
+                            type === "video" && activeModelPrice.videoInputSurcharge
+                                ? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                : "border-border bg-muted/40 text-muted-foreground",
+                        )}
+                    >
+                        <span className="font-medium tabular-nums">
+                            {activeModelPrice.totalPrice !== undefined
+                                ? `预估本次费用 ${formatRmb(activeModelPrice.totalPrice)}`
+                                : `当前单价 ${formatModelUnitPrice(activeModelPrice, CIYUAN_PRICE_UNIT_LABELS)}`}
+                        </span>
+                        <span className="tabular-nums opacity-90">
+                            {type === "image"
+                                ? `${formatModelUnitPrice(activeModelPrice, CIYUAN_PRICE_UNIT_LABELS)} × ${imageCount}张`
+                                : activeModelPrice.unit === "second"
+                                  ? billedSeconds
+                                      ? activeModelPrice.hasBaseFee || (activeModelPrice.totalPrice !== undefined && Math.abs(activeModelPrice.unitPrice * billedSeconds - activeModelPrice.totalPrice) > 1e-4)
+                                          ? `含起步价 · ${billedSeconds}秒`
+                                          : `${formatModelUnitPrice(activeModelPrice, CIYUAN_PRICE_UNIT_LABELS)} × ${billedSeconds}秒`
+                                      : "按源视频时长计费"
+                                  : activeModelPrice.resolution
+                                    ? `${activeModelPrice.resolution} · 按条计费`
+                                    : "按条计费"}
+                            {type === "video" && activeModelPrice.videoInputSurcharge
+                                ? ` · 含参考视频${formatMultiplier(activeModelPrice.videoInputMultiplier)}`
+                                : ""}
+                        </span>
+                    </div>
+                ) : null}
+                <div className="mt-2 flex items-center gap-1.5 sm:flex-wrap sm:gap-2">
                     <Select value={type} onValueChange={(value) => onTypeChange(value as CreateMode)}>
                         <SelectTrigger size="sm" aria-label="创作类型" className="shrink-0 rounded-full sm:hidden"><SelectValue /></SelectTrigger>
-                        <SelectContent>{createTypes.map(([value, , short]) => <SelectItem key={value} value={value}>{short}</SelectItem>)}</SelectContent>
+                        <SelectContent>{visibleCreateTypes.map(([value, , short]) => <SelectItem key={value} value={value}>{short}</SelectItem>)}</SelectContent>
                     </Select>
                     <div className="relative hidden shrink-0 sm:flex items-center rounded-full border bg-muted/60 p-0.5" role="tablist" aria-label="创作类型">
-                        {createTypes.map(([value, label]) => (
+                        {visibleCreateTypes.map(([value, label]) => (
                             <button
                                 key={value}
                                 type="button"
@@ -131,13 +470,14 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                             </button>
                         ))}
                     </div>
-                    <ModelPicker
+                    <CiyuanModelPicker
                         config={config}
-                        value={type === "agent" ? config.textModel : config[modelKey] || config.model}
+                        value={activeModelValue}
                         capability={type === "agent" ? "text" : type}
-                        onChange={(model) => updateConfig(modelKey, model)}
-                        className="min-w-0 flex-1 sm:max-w-[220px] sm:min-w-[9rem] sm:flex-none"
+                        onChange={handleModelChange}
+                        className="min-w-0 flex-1 sm:max-w-[240px] sm:min-w-[9rem] sm:flex-none"
                         onMissingConfig={() => openConfigDialog(false)}
+                        pricingContext={pricingContext}
                     />
                     {type === "agent" ? <CreateAgentSettings /> : <Popover>
                         <PopoverTrigger asChild>
@@ -149,13 +489,14 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                         <PopoverContent align="start" side="top" collisionPadding={12} onOpenAutoFocus={(event) => event.preventDefault()}
                             className={cn("thin-scrollbar overflow-y-auto overscroll-contain p-4", type === "image" ? "max-h-[min(680px,var(--radix-popover-content-available-height,70dvh))] w-[min(520px,calc(100vw-24px))]" : "max-h-[min(560px,var(--radix-popover-content-available-height,70dvh))] w-[min(340px,calc(100vw-24px))]")}>
                             {type === "image"
-                                ? <ImageSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
+                                ? <CiyuanImageSettingsPanel config={config} model={activeModelValue} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
                                 : type === "video"
-                                    ? <VideoSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
+                                    ? <CiyuanVideoSettingsPanel config={config} model={activeModelValue} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
                                     : <AudioSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />}
                         </PopoverContent>
                     </Popover>}
                     <TooltipProvider>
+                        {showPromptOptimizer ? <ComposerTool label="AI 生成提示词" icon={<Sparkles className="size-4" />} onClick={onOpenPromptOptimizer!} /> : null}
                         <ComposerTool label="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPrompts} />
                         <ComposerTool label="我的资产" icon={<FolderPlus className="size-4" />} onClick={onOpenAssets} />
                     </TooltipProvider>
@@ -173,6 +514,28 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                 className="hidden"
                 onChange={(event) => {
                     if (event.target.files) onAddFiles(Array.from(event.target.files));
+                    event.target.value = "";
+                }}
+            />
+            <input
+                ref={videoInput}
+                type="file"
+                accept="video/mp4,video/webm,video/quicktime"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                    if (event.target.files) onAddVideoFiles?.(Array.from(event.target.files));
+                    event.target.value = "";
+                }}
+            />
+            <input
+                ref={audioInput}
+                type="file"
+                accept="audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/ogg"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                    if (event.target.files) onAddAudioFiles?.(Array.from(event.target.files));
                     event.target.value = "";
                 }}
             />

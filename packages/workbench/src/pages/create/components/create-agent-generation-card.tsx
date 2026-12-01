@@ -3,11 +3,11 @@ import { useState } from "react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin-sdk/ui/popover";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
+import { CiyuanImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@workbench/ciyuan/image-settings-panel";
+import { CiyuanModelPicker } from "@workbench/ciyuan/model-picker";
+import { CiyuanVideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbench/ciyuan/video-settings-panel";
 import { AudioSettingsPanel } from "@workbench/components/audio-settings-panel";
 import { ImageThumbnail } from "@workbench/components/image-thumbnail";
-import { ImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@workbench/components/image-settings-panel";
-import { ModelPicker } from "@workbench/components/model-picker";
-import { VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbench/components/video-settings-panel";
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/lib/audio-generation";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { selectableModelsByCapability, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
@@ -132,7 +132,7 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
                 </div> : null}
                 {compact ? (item.status === "rejected" ? <p className="text-xs text-muted-foreground">已拒绝这张生成卡片，等 Agent 调整后续操作。</p> : null) : <>
                 <div className="flex flex-wrap items-center gap-2">
-                    <ModelPicker config={config} value={panelConfig[meta.modelKey]} capability={meta.capability} className="max-w-[220px]"
+                    <CiyuanModelPicker config={config} value={panelConfig[meta.modelKey]} capability={meta.capability} className="max-w-[220px]"
                         onChange={(model) => update(meta.modelKey, model)} onMissingConfig={() => openConfigDialog(true, "builtin:channels")} />
                     <Popover>
                         <PopoverTrigger asChild>
@@ -143,8 +143,8 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
                         </PopoverTrigger>
                         <PopoverContent align="start" side="top" collisionPadding={12} onOpenAutoFocus={(event) => event.preventDefault()}
                             className="thin-scrollbar max-h-[min(560px,var(--radix-popover-content-available-height,70dvh))] w-[min(520px,calc(100vw-24px))] overflow-y-auto overscroll-contain p-4">
-                            {kind === "image" ? <ImageSettingsPanel config={panelConfig} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
-                                : kind === "video" ? <VideoSettingsPanel config={panelConfig} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
+                            {kind === "image" ? <CiyuanImageSettingsPanel config={panelConfig} model={panelConfig.imageModel} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
+                                : kind === "video" ? <CiyuanVideoSettingsPanel config={panelConfig} model={panelConfig.videoModel} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
                                     : <AudioSettingsPanel config={panelConfig} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />}
                         </PopoverContent>
                     </Popover>
