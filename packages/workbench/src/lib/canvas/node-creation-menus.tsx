@@ -1,4 +1,4 @@
-import { Group, ImageIcon, List, Music2, Type, Video } from "lucide-react";
+import { Group, ImageIcon, List, Type, Video } from "lucide-react";
 import type { CanvasNodeDefinition, PluginMenuItem } from "@infinite-canvas/plugin-sdk";
 import { menus, nodeCreate } from "@infinite-canvas/plugin-sdk/builtin";
 import { CanvasNodeType, type Position } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -20,16 +20,14 @@ export function registerCanvasCreationMenus(session: CanvasSession, getCanvasCen
                     { type: CanvasNodeType.Text, icon: <List />, title: "文本生成", description: "脚本、广告词、品牌文案" },
                     { type: CanvasNodeType.Image, icon: <ImageIcon />, title: "图片生成", description: "海报、插画、产品图" },
                     { type: CanvasNodeType.Video, icon: <Video />, title: "视频生成", description: "短片、动态广告、动画" },
-                    { type: CanvasNodeType.Audio, icon: <Music2 />, title: "音频生成", description: "配音、音乐、音效" },
                 ];
                 else if (target.location === "canvas.toolbar") choices = [
                     { type: CanvasNodeType.Text, title: "文本", icon: <Type /> },
                     { type: CanvasNodeType.Image, title: "图片", icon: <ImageIcon /> },
                     { type: CanvasNodeType.Video, title: "视频", icon: <Video /> },
-                    { type: CanvasNodeType.Audio, title: "音频", icon: <Music2 /> },
                     { type: CanvasNodeType.Group, title: "组", icon: <Group /> },
                 ];
-                else if (target.location === "canvas.create") choices = listNodeDefinitions().filter((definition) => (getNodePluginId(definition.type) !== "builtin") === Boolean(target.extensions));
+                else if (target.location === "canvas.create") choices = listNodeDefinitions().filter((definition) => definition.type !== CanvasNodeType.Audio && (getNodePluginId(definition.type) !== "builtin") === Boolean(target.extensions));
                 else if (target.location === "canvas.extensions") choices = listNodeDefinitions().filter((definition) => getNodePluginId(definition.type) !== "builtin");
                 else return items;
                 const position = target.location === "canvas.create" || target.location === "canvas.connectionCreate" ? { ...target.position } : null;

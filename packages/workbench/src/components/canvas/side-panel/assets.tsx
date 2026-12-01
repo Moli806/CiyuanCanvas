@@ -144,6 +144,6 @@ function AssetCover({ asset }: { asset: Asset }) {
     useEffect(() => { if (asset.kind === "image") void loadImagePreview(storageKey); }, [asset.kind, storageKey]);
     if (asset.kind === "text") return <div className="size-full overflow-hidden whitespace-pre-wrap break-words p-2.5 text-[11px] leading-snug opacity-80">{asset.data.content}</div>;
     const Icon = asset.kind === "video" ? Video : asset.kind === "audio" ? Music2 : ImageIcon;
-    const preview = asset.coverUrl || previewUrlFor(storageKey);
+    const preview = asset.coverUrl || previewUrlFor(storageKey, asset.kind === "image" ? asset.data.dataUrl : undefined);
     return preview && preview !== failed ? <img src={preview} alt="" onError={() => setFailed(preview)} className="size-full object-cover transition duration-300 group-hover:scale-[1.04]" /> : <div className="grid size-full place-items-center"><Icon className="size-6 opacity-50" /></div>;
 }

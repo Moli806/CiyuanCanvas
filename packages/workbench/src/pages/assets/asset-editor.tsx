@@ -24,7 +24,7 @@ export function AssetEditor({ asset, trigger, onClosed }: { asset: Asset; trigge
     useEffect(() => {
         if (image) void loadImagePreview(image.data.storageKey);
     }, [image, image?.data.storageKey]);
-    const preview = asset.kind === "image" ? asset.coverUrl || previewUrlFor(asset.data.storageKey) : undefined;
+    const preview = asset.kind === "image" ? asset.coverUrl || previewUrlFor(asset.data.storageKey, asset.data.dataUrl) : undefined;
 
     const save = async () => {
         const nextTitle = title.trim();

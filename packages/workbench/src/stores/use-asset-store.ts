@@ -36,7 +36,7 @@ type AssetStore = {
 // 图片使用用户封面或已有缓存预览，其他素材保留其封面。
 export function assetCoverUrl(asset: Asset) {
     if (asset.kind === "text") return undefined;
-    return asset.kind === "image" ? asset.coverUrl || previewUrlFor(asset.data.storageKey) : asset.coverUrl;
+    return asset.kind === "image" ? asset.coverUrl || previewUrlFor(asset.data.storageKey, asset.data.dataUrl) : asset.coverUrl;
 }
 
 let lastLocalAssets: Asset[] = [];

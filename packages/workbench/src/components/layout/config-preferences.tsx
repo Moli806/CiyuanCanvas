@@ -1,15 +1,20 @@
 import { Check } from "lucide-react";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
 import { Textarea } from "@infinite-canvas/plugin-sdk/ui/textarea";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { useId, useState } from "react";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 import { CiyuanModelPicker } from "@workbench/ciyuan/model-picker";
+import { useCiyuanStore } from "@workbench/ciyuan/store";
 import { generationOptionCatalog, normalizeGenerationOptions, type GenerationOptionCategory } from "@workbench/lib/generation-options";
-import { useConfigStore } from "@workbench/stores/use-config-store";
+import { computeMediaSize, inferMediaRatio, inferMediaScale, parseVideoResolution } from "@workbench/lib/media-size";
+import { modelOptionName, useConfigStore } from "@workbench/stores/use-config-store";
 import styles from "./app-config-modal.module.css";
 import { SettingsNetworkSwitch } from "./settings-network-controls";
+
+const activeOptionCategories: GenerationOptionCategory[] = ["audioVoice", "audioFormat", "audioSpeed"];
 
 const modelGroups: { capability: ModelCapability; modelKey: "imageModel" | "videoModel" | "textModel" | "audioModel"; label: string }[] = [
     { capability: "image", modelKey: "imageModel", label: "默认生图模型" },
@@ -22,6 +27,13 @@ export function ConfigPreferences() {
     const sectionId = useId();
     const config = useConfigStore((state) => state.config);
     const updateConfig = useConfigStore((state) => state.updateConfig);
+    const models = useCiyuanStore((state) => state.models);
+    const imageSpec = models.find((model) => model.id === modelOptionName(config.imageModel))?.image;
+    const videoSpec = models.find((model) => model.id === modelOptionName(config.videoModel))?.video;
+    const imageScales = imageSpec?.resolutions ?? [];
+    const videoSizes = Array.from(new Map((videoSpec?.resolutions ?? []).map((label) => [parseVideoResolution(label), { value: parseVideoResolution(label), label }])).values());
+    const imageScale = inferMediaScale(config.size);
+    const videoSize = parseVideoResolution(config.vquality);
     const options = normalizeGenerationOptions(config.generationOptions);
     const updateOptions = (category: GenerationOptionCategory, next: (typeof options)[GenerationOptionCategory]) => updateConfig("generationOptions", { ...options, [category]: next });
     const toggleOption = (category: GenerationOptionCategory, value: string) => {
@@ -59,11 +71,11 @@ export function ConfigPreferences() {
             <h3 id={`${sectionId}-options`} className="mb-1 text-sm font-semibold">生成可选项</h3>
             <p className="mb-4 text-sm leading-[22px] text-(--channel-tertiary)">决定创作页和画布参数弹窗里出现哪些选项；具体使用哪一个仍在参数弹窗里选择。点击标签即可添加或移除，至少保留一个。</p>
             <div className={`${styles.channels} grid gap-x-8 gap-y-6 md:grid-cols-2`}>
-                {(Object.keys(generationOptionCatalog) as GenerationOptionCategory[]).map((category) => <OptionCategoryEditor
+                {activeOptionCategories.map((category) => <OptionCategoryEditor
                     key={category}
                     label={generationOptionCatalog[category].label}
                     options={options[category]}
-                    namePlaceholder={category === "quality" ? "中文名（如 超高）" : "名称（可选）"}
+                    namePlaceholder="名称（可选）"
                     valuePlaceholder={optionValuePlaceholder(category)}
                     onToggle={(value) => toggleOption(category, value)}
                     onAdd={(value, label) => addOption(category, value, label)}
@@ -79,6 +91,49 @@ export function ConfigPreferences() {
                     onChange={(event) => updateConfig("canvasImageCount", event.target.value)} onBlur={(event) => updateConfig("canvasImageCount", normalizeImageCount(event.target.value))} />
                 <p id={`${sectionId}-count-help`} className="min-h-6 text-sm leading-[22px] text-(--channel-tertiary)">新建画布图片节点时使用；创作页张数可在输入框的参数弹窗里选择。</p>
             </div>
+            {(imageScales.length > 0 || videoSizes.length > 0) ? (
+                <div className="mb-6 grid gap-4 md:grid-cols-2">
+                    {imageScales.length > 0 ? (
+                        <div className="min-w-0">
+                            <label htmlFor={`${sectionId}-image-scale`} className="mb-2 block w-fit text-sm leading-[22px]">默认图片分辨率</label>
+                            <Select
+                                value={imageScales.includes(imageScale) ? imageScale : imageScales[0]}
+                                onValueChange={(value) => {
+                                    const ratio = inferMediaRatio(config.size);
+                                    updateConfig("size", computeMediaSize(value, ratio === "auto" ? "1:1" : ratio));
+                                }}
+                            >
+                                <SelectTrigger id={`${sectionId}-image-scale`} className="w-full">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {imageScales.map((value) => (
+                                        <SelectItem key={value} value={value}>{value === "auto" ? "自动" : value.toUpperCase()}</SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </div>
+                    ) : null}
+                    {videoSizes.length > 0 ? (
+                        <div className="min-w-0">
+                            <label htmlFor={`${sectionId}-video-size`} className="mb-2 block w-fit text-sm leading-[22px]">默认视频分辨率</label>
+                            <Select
+                                value={videoSizes.some((item) => item.value === videoSize) ? videoSize : parseVideoResolution(videoSpec?.default_resolution)}
+                                onValueChange={(value) => updateConfig("vquality", value)}
+                            >
+                                <SelectTrigger id={`${sectionId}-video-size`} className="w-full">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {videoSizes.map((item) => (
+                                        <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        </div>
+                    ) : null}
+                </div>
+            ) : null}
         </section>
         <div className="settings-network generation-workspace-controls mb-6 flex min-h-8 items-center justify-between gap-3">
             <label htmlFor={`${sectionId}-focus`} className="text-sm">选中自动居中</label>

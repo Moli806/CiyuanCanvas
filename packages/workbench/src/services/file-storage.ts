@@ -65,7 +65,9 @@ function readVideoMeta(url: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
     return new Promise<{ width: number; height: number; durationMs?: number; poster?: Blob }>((resolve, reject) => {
         const video = document.createElement("video");
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const clear = () => {
+            if (timer !== undefined) clearTimeout(timer);
             signal?.removeEventListener("abort", abort);
             video.onloadedmetadata = video.onseeked = video.onerror = null;
             video.removeAttribute("src");
@@ -89,6 +91,7 @@ function readVideoMeta(url: string, signal?: AbortSignal) {
             } catch { done(); }
         };
         signal?.addEventListener("abort", abort, { once: true });
+        timer = setTimeout(() => done(), 5000);
         video.muted = true;
         video.onloadedmetadata = () => {
             if (!video.videoWidth) return done();
@@ -104,7 +107,9 @@ function readAudioMeta(url: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
     return new Promise<{ durationMs?: number }>((resolve, reject) => {
         const audio = document.createElement("audio");
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const clear = () => {
+            if (timer !== undefined) clearTimeout(timer);
             signal?.removeEventListener("abort", abort);
             audio.onloadedmetadata = audio.onerror = null;
             audio.removeAttribute("src");
@@ -117,6 +122,7 @@ function readAudioMeta(url: string, signal?: AbortSignal) {
             resolve(meta);
         };
         signal?.addEventListener("abort", abort, { once: true });
+        timer = setTimeout(() => done(), 5000);
         audio.onloadedmetadata = done;
         audio.onerror = done;
         audio.src = url;
