@@ -8,7 +8,7 @@ import CanvasPage from "@infinite-canvas/workbench/pages/canvas";
 import CanvasProjectPage from "@infinite-canvas/workbench/pages/canvas/project";
 import CreatePage from "@infinite-canvas/workbench/pages/create";
 import CreateHistoryPage from "@infinite-canvas/workbench/pages/create/history";
-import HomePage from "@infinite-canvas/workbench/pages/home";
+import HomePage from "./pages/home";
 import NotFound from "@infinite-canvas/workbench/pages/not-found";
 import PromptsPage from "@infinite-canvas/workbench/pages/prompts";
 import { useConfigStore } from "@infinite-canvas/workbench/stores/use-config-store";
