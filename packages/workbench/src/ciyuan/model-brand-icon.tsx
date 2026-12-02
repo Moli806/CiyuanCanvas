@@ -6,12 +6,16 @@ import DoubaoColor from "@lobehub/icons/es/Doubao/components/Color";
 import GeminiColor from "@lobehub/icons/es/Gemini/components/Color";
 import GrokMono from "@lobehub/icons/es/Grok/components/Mono";
 import HappyHorseMono from "@lobehub/icons/es/HappyHorse/components/Mono";
+import HunyuanColor from "@lobehub/icons/es/Hunyuan/components/Color";
+import KimiColor from "@lobehub/icons/es/Kimi/components/Color";
 import KlingColor from "@lobehub/icons/es/Kling/components/Color";
 import MinimaxColor from "@lobehub/icons/es/Minimax/components/Color";
+import MoonshotMono from "@lobehub/icons/es/Moonshot/components/Mono";
 import NanoBananaColor from "@lobehub/icons/es/NanoBanana/components/Color";
 import OpenAIMono from "@lobehub/icons/es/OpenAI/components/Mono";
 import QwenColor from "@lobehub/icons/es/Qwen/components/Color";
 import ViduColor from "@lobehub/icons/es/Vidu/components/Color";
+import XiaomiMiMoMono from "@lobehub/icons/es/XiaomiMiMo/components/Mono";
 import ZhipuColor from "@lobehub/icons/es/Zhipu/components/Color";
 import wanIcon from "../assets/wan.png";
 
@@ -56,7 +60,19 @@ const ICONS: Record<string, BrandIcon> = {
     "Grok.Color": GrokMono,
     XAI: GrokMono,
     "XAI.Color": GrokMono,
+    Hunyuan: HunyuanColor,
+    "Hunyuan.Color": HunyuanColor,
+    Kimi: KimiColor,
+    "Kimi.Color": KimiColor,
+    Moonshot: MoonshotMono,
+    "Moonshot.Color": MoonshotMono,
+    XiaomiMiMo: XiaomiMiMoMono,
+    "XiaomiMiMo.Color": XiaomiMiMoMono,
 };
+
+export function hasBrandIcon(icon?: string): boolean {
+    return Boolean(icon && ICONS[icon]);
+}
 
 export function ModelBrandIcon({ icon, size = 16 }: { icon?: string; size?: number }) {
     const Icon = icon ? ICONS[icon] : undefined;

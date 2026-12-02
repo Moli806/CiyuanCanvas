@@ -106,12 +106,25 @@ export function CiyuanModelPicker({
     const [activeIndex, setActiveIndex] = useState(0);
 
     const pricing = useCiyuanStore((state) => state.pricing);
+    const ciyuanModels = useCiyuanStore((state) => state.models);
+    const ciyuanTextModels = useCiyuanStore((state) => state.textModels);
     const groupRatios = useCiyuanStore((state) => state.groupRatios);
     const autoGroups = useCiyuanStore((state) => state.autoGroups);
     const pricingLoadedAt = useCiyuanStore((state) => state.pricingLoadedAt);
     const pricingLoading = useCiyuanStore((state) => state.pricingLoading);
     const userGroup = useCiyuanStore((state) => state.user?.group);
     const refreshPricing = useCiyuanStore((state) => state.refreshPricing);
+
+    const iconByModel = useMemo(() => {
+        const map = new Map<string, string>();
+        for (const item of ciyuanTextModels) {
+            if (item.id && item.icon) map.set(item.id, item.icon);
+        }
+        for (const item of ciyuanModels) {
+            if (item.id && item.icon) map.set(item.id, item.icon);
+        }
+        return map;
+    }, [ciyuanModels, ciyuanTextModels]);
 
     const options = useMemo(() => {
         const models = Array.from(
@@ -191,7 +204,7 @@ export function CiyuanModelPicker({
     };
 
     const selectedName = modelOptionName(selected);
-    const selectedIcon = selected ? getCiyuanModel(selectedName)?.icon : undefined;
+    const selectedIcon = selected ? iconByModel.get(selectedName) || getCiyuanModel(selectedName)?.icon : undefined;
 
     return (
         <Popover
@@ -281,6 +294,7 @@ export function CiyuanModelPicker({
                     {visibleOptions.map((model, index) => {
                         const modelName = modelOptionName(model);
                         const meta = getCiyuanModel(modelName);
+                        const itemIcon = iconByModel.get(modelName) || meta?.icon;
                         const itemPrice = showDropdownPrice ? resolveOptionPrice(model, model !== current) : null;
                         return (
                             <button
@@ -295,7 +309,7 @@ export function CiyuanModelPicker({
                                 onMouseEnter={() => setActiveIndex(index)}
                                 onClick={() => choose(model)}
                             >
-                                <ModelBrandIcon icon={meta?.icon} size={16} />
+                                <ModelBrandIcon icon={itemIcon} size={16} />
                                 <span className="flex min-w-0 flex-1 items-center gap-1.5">
                                     <span className="truncate">{modelName}</span>
                                     {meta?.video?.spec_required ? (

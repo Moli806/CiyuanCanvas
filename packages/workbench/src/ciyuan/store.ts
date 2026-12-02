@@ -10,6 +10,7 @@ import {
     fetchCiyuanTextModels,
     fetchCanvasStorage,
     logoutCiyuan,
+    mergeCiyuanCatalog,
     setCiyuanCatalog,
     type CiyuanBootstrap,
     type CiyuanCanvasStorage,
@@ -174,8 +175,8 @@ function clearConfigToken() {
 
 export function applyBootstrapSnapshot(data: CiyuanBootstrap) {
     localStorage.setItem(canvasOwnerKey, String(data.user.id));
-    setCiyuanCatalog(data.models);
     const existingTextModels = useCiyuanStore.getState().textModels;
+    setCiyuanCatalog(data.models, existingTextModels);
     seedConfig(data.models, data.defaults, existingTextModels);
     useCiyuanStore.setState({
         status: "ready",
@@ -231,7 +232,7 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
                     resetCiyuanSession();
                     localStorage.setItem(canvasOwnerKey, owner);
                 }
-                setCiyuanCatalog(data.models);
+                setCiyuanCatalog(data.models, activeTextModels);
                 seedConfig(data.models, data.defaults, activeTextModels);
                 set({
                     status: "ready",
@@ -284,6 +285,7 @@ export const useCiyuanStore = create<CiyuanState>((set, get) => ({
                     const known = currentModels.find((model) => model.id === item.id);
                     return !known || known.capability === "text";
                 });
+                mergeCiyuanCatalog(filtered.map((item) => ({ id: item.id, capability: "text", icon: item.icon })));
                 set({ textModels: filtered });
                 seedConfig(currentModels, get().defaults, filtered);
                 return filtered;

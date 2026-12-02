@@ -198,3 +198,29 @@ test("compareModelNames sorts models by family, version, fast variant, and resol
     const sorted = [...names].sort(compareModelNames);
     assert.deepEqual(sorted, ["gpt-image-1", "banana-2.1", "Seedance-2.0-720p", "Seedance-2.5-720p", "Seedance-2.5-480p-fast"]);
 });
+
+test("setCiyuanCatalog preserves text model icons across 60s bootstrap refreshes", async () => {
+    const { getCiyuanModel, setCiyuanCatalog } = await import("../../src/ciyuan/catalog.ts");
+    const { hasBrandIcon } = await import("../../src/ciyuan/model-brand-icon.tsx");
+
+    setCiyuanCatalog(
+        [{ id: "Hy4", capability: "text", icon: "Hunyuan.Color" }],
+        [
+            { id: "deepseek-v4-pro", icon: "DeepSeek.Color" },
+            { id: "glm-5.3", icon: "Zhipu.Color" },
+            { id: "kimi-k3", icon: "Moonshot" },
+            { id: "mimo-v2.6-pro", icon: "XiaomiMiMo" },
+        ],
+    );
+
+    assert.equal(getCiyuanModel("Hy4")?.icon, "Hunyuan.Color");
+    assert.equal(getCiyuanModel("deepseek-v4-pro")?.icon, "DeepSeek.Color");
+    assert.equal(getCiyuanModel("glm-5.3")?.icon, "Zhipu.Color");
+    assert.equal(getCiyuanModel("kimi-k3")?.icon, "Moonshot");
+    assert.equal(getCiyuanModel("mimo-v2.6-pro")?.icon, "XiaomiMiMo");
+    assert.equal(hasBrandIcon("Hunyuan.Color"), true);
+    assert.equal(hasBrandIcon("Moonshot"), true);
+    assert.equal(hasBrandIcon("XiaomiMiMo"), true);
+    assert.equal(hasBrandIcon("DeepSeek.Color"), true);
+    assert.equal(hasBrandIcon("Zhipu.Color"), true);
+});

@@ -110,8 +110,11 @@ registerCiyuanSessionReset(() => {
     textModelsCache.clear();
 });
 
-export function setCiyuanCatalog(models: CiyuanModel[]) {
+export function setCiyuanCatalog(models: CiyuanModel[], textModels: CiyuanTextModel[] = []) {
     catalog = models;
+    if (textModels.length > 0) {
+        mergeCiyuanCatalog(textModels.map((item) => ({ id: item.id, capability: "text", icon: item.icon })));
+    }
 }
 
 export function getCiyuanCatalog(): CiyuanModel[] {
@@ -130,7 +133,7 @@ export function usesSourceVideoDuration(spec?: CiyuanVideoSpec) {
     return spec?.source_video_duration ?? Boolean(spec?.prompt_optional);
 }
 
-function mergeCiyuanCatalog(models: CiyuanModel[]) {
+export function mergeCiyuanCatalog(models: CiyuanModel[]) {
     const merged = new Map(catalog.map((item) => [item.id, item]));
     for (const item of models) {
         const existing = merged.get(item.id);
