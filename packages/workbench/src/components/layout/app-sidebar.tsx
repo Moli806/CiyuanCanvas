@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "motion/react";
-import { Ellipsis, LayoutGrid, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus } from "lucide-react";
+import { Ellipsis, Film, Image, LayoutGrid, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus } from "lucide-react";
 import type { PluginLayoutProps } from "@infinite-canvas/plugin-sdk";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
@@ -18,13 +18,36 @@ const SIDEBAR_MOTION_MS = 260;
 const SIDEBAR_MOTION_SECONDS = SIDEBAR_MOTION_MS / 1000;
 const SIDEBAR_EASE = [0.22, 1, 0.36, 1] as const;
 
+export const SIDEBAR_FEATURED_MODELS = [
+    {
+        id: "gpt-image-2.5-flare",
+        label: "gpt-image-2.5-flare",
+        to: "/create?mode=image&model=gpt-image-2.5-flare",
+        mode: "image" as const,
+        icon: Image,
+        iconClassName: "text-sky-500 dark:text-sky-400",
+        labelClassName: "bg-gradient-to-r from-sky-500 to-cyan-500 dark:from-sky-300 dark:to-cyan-200 bg-clip-text font-semibold italic text-transparent",
+    },
+    {
+        id: "Seedance-2.5-720p",
+        label: "Seedance-2.5-720p",
+        to: "/create?mode=video&model=Seedance-2.5-720p",
+        mode: "video" as const,
+        icon: Film,
+        iconClassName: "text-cyan-500 dark:text-cyan-300",
+        labelClassName: "bg-gradient-to-r from-cyan-500 to-violet-500 dark:from-cyan-300 dark:to-violet-300 bg-clip-text font-semibold italic text-transparent",
+    },
+] as const;
+
 export function AppSidebar({ items, brand, collapsed = false, onToggle }: Pick<PluginLayoutProps, "items" | "brand"> & { collapsed?: boolean; onToggle: () => void }) {
-    const { search } = useLocation();
+    const { pathname, search } = useLocation();
     const sessions = useCreateSessionStore((state) => state.sessions);
     const hydrated = useCreateSessionStore((state) => state.hydrated);
     const projects = useCanvasStore((state) => state.projects);
     const projectsHydrated = useCanvasStore((state) => state.hydrated);
-    const activeSession = new URLSearchParams(search).get("session");
+    const searchParams = new URLSearchParams(search);
+    const activeSession = searchParams.get("session");
+    const activeModelParam = searchParams.get("model");
     const navigate = useNavigate();
     const renameSession = useCreateSessionStore((state) => state.renameSession);
     const removeSession = useCreateSessionStore((state) => state.removeSession);
@@ -92,12 +115,40 @@ export function AppSidebar({ items, brand, collapsed = false, onToggle }: Pick<P
         </div>
         <nav aria-label="主导航" className="shrink-0 space-y-1 px-2">
             {items.map((item) => <Link key={item.id} to={item.to} aria-current={item.active ? "page" : undefined} aria-label={folded ? item.title : undefined} title={folded ? item.title : undefined}
-                className={cn("flex h-10 min-w-0 items-center overflow-hidden rounded-lg text-sm text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.045] hover:text-foreground [&>span]:min-w-0 [&>span]:truncate [&>span]:transition-opacity [&>span]:duration-150 [&_svg]:size-4",
+                className={cn("flex h-10 min-w-0 items-center overflow-hidden rounded-lg text-sm text-muted-foreground transition-colors duration-200 hover:bg-foreground/[0.045] hover:text-foreground [&>span]:min-w-0 [&>span]:transition-opacity [&>span]:duration-150 [&_svg]:size-4",
                     folded ? "justify-center px-0" : "gap-2.5 px-3",
-                    collapsed ? "[&>span]:w-0 [&>span]:opacity-0" : "[&>span]:opacity-100 [&>span]:delay-100",
+                    collapsed ? "[&>span]:w-0 [&>span]:overflow-hidden [&>span]:opacity-0" : "[&>span]:opacity-100 [&>span]:delay-100",
                     item.active && "bg-foreground/[0.07] font-medium text-foreground")}>
                 {item.label}
             </Link>)}
+        </nav>
+        <div className="mx-3 my-2 shrink-0 border-t border-border/60" />
+        <nav aria-label="推荐模型" className="shrink-0 space-y-1 px-2">
+            {SIDEBAR_FEATURED_MODELS.map((item) => {
+                const Icon = item.icon;
+                const active = pathname === "/create" && activeModelParam === item.id;
+                return (
+                    <Link
+                        key={item.id}
+                        to={item.to}
+                        title={item.label}
+                        aria-label={folded ? item.label : undefined}
+                        aria-current={active ? "page" : undefined}
+                        className={cn(
+                            "flex h-9 min-w-0 items-center overflow-hidden rounded-lg text-[12px] tracking-tight transition-colors duration-200 hover:bg-foreground/[0.045] [&>span]:transition-opacity [&>span]:duration-150 [&_svg]:size-3.5",
+                            folded ? "justify-center px-0" : "gap-1.5 px-2.5",
+                            collapsed ? "[&>span]:w-0 [&>span]:overflow-hidden [&>span]:opacity-0" : "[&>span]:opacity-100 [&>span]:delay-100",
+                            active && "bg-foreground/[0.07]",
+                        )}
+                    >
+                        <Icon className={cn("size-3.5 shrink-0", item.iconClassName)} />
+                        <span className={cn("min-w-0 flex-1 truncate pr-0.5", item.labelClassName)}>{item.label}</span>
+                        <span className="ml-auto shrink-0 rounded border border-sky-500/35 bg-sky-500/10 px-1 py-0.5 text-[9px] font-semibold leading-none text-sky-600 dark:text-sky-300">
+                            New
+                        </span>
+                    </Link>
+                );
+            })}
         </nav>
         <div className={cn("thin-scrollbar mt-1 min-h-0 w-[220px] flex-1 overflow-y-auto px-2 pb-3 transition-opacity", collapsed ? "invisible pointer-events-none opacity-0" : "visible opacity-100 duration-150 delay-100")}
             inert={collapsed} aria-hidden={collapsed || undefined}>

@@ -5,6 +5,7 @@ import { CopyPlus, Download, FileUp, LoaderCircle, Play, Plus } from "lucide-rea
 import { toast } from "sonner";
 
 import { isDefaultPresetProjectId, openOrCreatePresetProject, PRESET_WORKFLOW_TITLE } from "@workbench/ciyuan/preset-workflow";
+import { cloneShowcaseCanvasProject } from "@workbench/ciyuan/showcase";
 
 import { ArchivePublishError, importProjectArchive } from "@workbench/lib/canvas/work-archive";
 import { CanvasDeleteProjectsDialog } from "@workbench/components/canvas/canvas-delete-projects-dialog";
@@ -21,17 +22,21 @@ export default function CanvasPage() {
     const exportProjects = useProjectExport();
 
     const navigate = useNavigate();
-    const [searchParams] = useSearchParams();
+    const [searchParams, setSearchParams] = useSearchParams();
     const { scope, createProject, creating } = useCanvasProjectActions(`canvas-library:${searchParams.toString()}`);
     const inputRef = useRef<HTMLInputElement>(null);
     const autoOpenRef = useRef<ScopeBinding | null>(null);
+    const cloningShowcaseRef = useRef<number | null>(null);
     const [failedAutoScope, setFailedAutoScope] = useState<ScopeBinding | null>(null);
+    const [cloningShowcase, setCloningShowcase] = useState(false);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const projects = useCanvasStore((state) => state.projects);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
     const setDeleteIds = useCanvasUiStore((state) => state.setDeleteProjectIds);
 
     const mode = searchParams.get("mode");
+    const cloneShowcaseRaw = searchParams.get("cloneShowcase");
+    const cloneShowcaseId = cloneShowcaseRaw ? Number.parseInt(cloneShowcaseRaw, 10) : 0;
     const agentMode = mode === "new" || mode === "recent" || mode === "choose";
     const agentQuery = agentMode ? `?${searchParams.toString()}` : "";
     const sortedProjects = [...projects].sort((a, b) => Number(isDefaultPresetProjectId(b.id)) - Number(isDefaultPresetProjectId(a.id)));
@@ -72,6 +77,34 @@ export default function CanvasPage() {
             else setFailedAutoScope(scope);
         });
     }, [agentQuery, createProject, hydrated, mode, navigate, projects, scope]);
+
+    useEffect(() => {
+        if (!hydrated || !scope || !Number.isFinite(cloneShowcaseId) || cloneShowcaseId <= 0) return;
+        if (cloningShowcaseRef.current === cloneShowcaseId) return;
+        cloningShowcaseRef.current = cloneShowcaseId;
+        setCloningShowcase(true);
+        void cloneShowcaseCanvasProject({ id: cloneShowcaseId })
+            .then((id) => {
+                if (scope.signal.aborted) return;
+                toast.success("已将作品工作流复刻到你的画布", workbenchMessageOptions.success);
+                navigate(`/canvas/${encodeURIComponent(id)}`, { replace: true });
+            })
+            .catch((error) => {
+                if (scope.signal.aborted) return;
+                console.error("[canvas] clone showcase failed", error);
+                toast.error(error instanceof Error ? error.message : "复刻画布失败，请重试", workbenchMessageOptions.error);
+                const next = new URLSearchParams(searchParams);
+                next.delete("cloneShowcase");
+                setSearchParams(next, { replace: true });
+            })
+            .finally(() => {
+                if (!scope.signal.aborted) setCloningShowcase(false);
+            });
+    }, [cloneShowcaseId, hydrated, navigate, scope, searchParams, setSearchParams]);
+
+    if (cloningShowcase || (hydrated && Number.isFinite(cloneShowcaseId) && cloneShowcaseId > 0 && cloningShowcaseRef.current === cloneShowcaseId)) {
+        return <main className="flex h-full items-center justify-center bg-background text-sm text-stone-500">正在复刻作品画布，请稍候...</main>;
+    }
 
     if (hydrated && (mode === "new" || mode === "recent") && (!scope || failedAutoScope !== scope)) return <main className="flex h-full items-center justify-center bg-background text-sm text-stone-500">正在打开画布...</main>;
 

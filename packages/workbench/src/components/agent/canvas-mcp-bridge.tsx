@@ -6,109 +6,241 @@ import { callDiscoveredAgentTool, discoverAgentTools } from "@workbench/lib/agen
 import { agentCatalogRequest } from "@infinite-canvas/shared/canvas/tools/plugin-tools";
 import { isToolName, parseToolInput } from "@infinite-canvas/shared/canvas/tools/tools";
 import { canvasToolError } from "@infinite-canvas/shared/canvas/tools/errors";
+import { isGenerationToolCall } from "@workbench/ciyuan/mcp";
+import { useCiyuanStore } from "@workbench/ciyuan/store";
 import { useAgentStore } from "@workbench/stores/use-agent-store";
-import { openLocalSocket } from "@workbench/lib/local-socket";
 import { canvasMcpClientId, useCanvasMcpStore } from "@workbench/stores/use-canvas-mcp-store";
 
+const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
+const WS_PING_INTERVAL_MS = 25000;
+
+type HubMessage =
+    | { type: "ready"; clientId?: string }
+    | { type: "pong" }
+    | { type: "cancel"; id: string }
+    | { type: "call"; id: string; tool: string; input?: Record<string, unknown> };
+
 export function CanvasMcpBridge() {
+    const userId = useCiyuanStore((state) => state.user?.id ?? null);
+    const hydrated = useCanvasMcpStore((state) => state.hydrated);
+    const storeUserId = useCanvasMcpStore((state) => state.userId);
+    const hasToken = useCanvasMcpStore((state) => state.hasToken);
     const enabled = useCanvasMcpStore((state) => state.enabled);
 
     useEffect(() => {
-        if (!enabled) return;
-        const controller = new AbortController();
-        const calls = new Map<string, AbortController>();
+        if (userId === null) return;
+        if (!hydrated || storeUserId !== userId) {
+            void useCanvasMcpStore.getState().hydrateFromServer(userId);
+        }
+    }, [hydrated, storeUserId, userId]);
+
+    useEffect(() => {
+        if (!hydrated || !hasToken || !enabled || userId === null) {
+            useCanvasMcpStore.getState().setState({ connected: false });
+            return;
+        }
+
+        const lifecycle = new AbortController();
+        const activeCalls = new Map<string, AbortController>();
+        let socket: WebSocket | null = null;
         let ready = false;
-        let stateQueue = Promise.resolve();
-        let publishTimer: ReturnType<typeof setTimeout>;
-        const reportError = () => {
-            if (controller.signal.aborted) return;
-            useCanvasMcpStore.getState().setState({ connected: false, error: "画布连接已断开，请确认连接程序正在运行后重试。" });
+        let pingTimer: ReturnType<typeof setInterval> | undefined;
+        let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+        let publishTimer: ReturnType<typeof setTimeout> | undefined;
+        let attempt = 0;
+
+        const sendJson = (payload: unknown) => {
+            if (socket?.readyState === WebSocket.OPEN) {
+                socket.send(JSON.stringify(payload));
+            }
         };
-        const publish = () => {
-            if (!ready) return stateQueue;
+
+        const abortAllCalls = () => {
+            for (const op of activeCalls.values()) {
+                op.abort();
+            }
+            activeCalls.clear();
+        };
+
+        const publishState = async () => {
+            if (!ready || lifecycle.signal.aborted) return;
             const context = useAgentStore.getState().canvasContext;
-            const snapshot = context ? { projectId: context.snapshot.projectId, title: context.snapshot.title } : null;
-            stateQueue = stateQueue.catch(() => undefined).then(() => canvasBridgeRequest("/canvas/state", { snapshot, pluginTools: true }, controller.signal));
-            return stateQueue;
+            const projectId = context?.snapshot.projectId ?? "";
+            const pluginTools = await discoverAgentTools(projectId || undefined, lifecycle.signal)
+                .then((rows) => rows.map((row) => row.descriptor))
+                .catch(() => []);
+            if (!ready || lifecycle.signal.aborted) return;
+            sendJson({
+                type: "state",
+                projectId,
+                pluginTools,
+            });
         };
-        const activate = () => {
-            if (ready && document.visibilityState === "visible" && document.hasFocus()) void canvasBridgeRequest("/canvas/activate", {}, controller.signal).catch(reportError);
-        };
-        const hello = (data: { protocolVersion: number }) => {
-            void (async () => {
-                if (data.protocolVersion !== 12) {
-                    closeSocket();
-                    useCanvasMcpStore.getState().disconnect();
-                    useCanvasMcpStore.getState().setState({ error: "请更新画布连接程序后重新连接。" });
-                    return;
-                }
-                ready = true;
-                await publish();
-                if (controller.signal.aborted) return;
-                useCanvasMcpStore.getState().setState({ connected: true, error: "" });
-                activate();
-            })().catch(reportError);
-        };
-        const toolCall = (request: { requestId: string; name: string; projectId?: string; input: Record<string, unknown> }) => {
+
+        const runToolCall = (msg: Extract<HubMessage, { type: "call" }>) => {
             const operation = new AbortController();
-            calls.set(request.requestId, operation);
-            const signal = AbortSignal.any([controller.signal, operation.signal]);
+            activeCalls.set(msg.id, operation);
+            const signal = AbortSignal.any([lifecycle.signal, operation.signal]);
+            const rawInput = msg.input && typeof msg.input === "object" ? msg.input : {};
+
             void (async () => {
                 let result: unknown;
                 try {
+                    const allowGeneration = useCanvasMcpStore.getState().allowGeneration;
+                    if (!allowGeneration && isGenerationToolCall(msg.tool, rawInput)) {
+                        sendJson({
+                            type: "result",
+                            id: msg.id,
+                            error: {
+                                code: "GENERATION_BLOCKED",
+                                message: "当前画布已开启防误触保护：禁止外部 AI 自动发起生成扣费。请先在画布右侧「MCP」面板开启“允许外部 AI 自动触发生成（消耗额度）”后再试。",
+                            },
+                        });
+                        return;
+                    }
+
                     const context = useAgentStore.getState().canvasContext;
-                    if (request.projectId && context?.snapshot.projectId !== request.projectId) throw new Error("CANVAS_CHANGED");
-                    if (request.name === agentCatalogRequest) {
-                        result = (await discoverAgentTools(context?.snapshot.projectId, signal)).map(row => row.descriptor);
-                    } else if (request.name.startsWith("plugin_")) {
-                        result = await callDiscoveredAgentTool(request.name, request.input, context?.snapshot.projectId, signal);
-                    } else if (!isToolName(request.name)) {
+                    const requestedProjectId = typeof rawInput.projectId === "string" ? rawInput.projectId : "";
+                    if (requestedProjectId && context?.snapshot.projectId !== requestedProjectId) {
+                        throw new Error("CANVAS_CHANGED");
+                    }
+
+                    if (msg.tool === agentCatalogRequest) {
+                        result = (await discoverAgentTools(context?.snapshot.projectId, signal)).map((row) => row.descriptor);
+                    } else if (msg.tool.startsWith("plugin_")) {
+                        result = await callDiscoveredAgentTool(msg.tool, rawInput, context?.snapshot.projectId, signal);
+                    } else if (!isToolName(msg.tool)) {
                         throw new Error("UNKNOWN_TOOL");
-                    } else if (isSiteTool(request.name)) {
-                        const input = parseToolInput(request.name, request.input);
-                        result = await runSiteTool(request.name, input as Record<string, unknown>, { canvasSnapshot: context?.snapshot, signal });
-                        if (request.name === "canvas_view_image") result = { ...result as { storageKey: string }, image: await readViewImage((result as { storageKey: string }).storageKey, signal) };
+                    } else if (isSiteTool(msg.tool)) {
+                        const parsed = parseToolInput(msg.tool, rawInput);
+                        result = await runSiteTool(msg.tool, parsed as Record<string, unknown>, {
+                            canvasSnapshot: context?.snapshot,
+                            signal,
+                        });
+                        if (msg.tool === "canvas_view_image") {
+                            const storageKey = (result as { storageKey: string }).storageKey;
+                            result = {
+                                ...(result as Record<string, unknown>),
+                                image: await readViewImage(storageKey, signal),
+                            };
+                        }
                     } else {
                         if (!context) throw new Error("CANVAS_NOT_OPEN");
-                        result = await executeCanvasTool(request.name, request.input, context.snapshot.projectId, signal);
+                        result = await executeCanvasTool(msg.tool, rawInput, context.snapshot.projectId, signal);
                     }
-                    signal.throwIfAborted();
-                    await canvasBridgeRequest("/canvas/result", { requestId: request.requestId, result }, signal);
-                } catch (error) {
-                    console.error("Canvas tool failed", request.name, error);
-                    if (!signal.aborted) await canvasBridgeRequest("/canvas/result", { requestId: request.requestId, error: canvasToolError(error) }, controller.signal);
-                } finally { calls.delete(request.requestId); }
-            })().catch(reportError);
+
+                    if (!signal.aborted) {
+                        sendJson({ type: "result", id: msg.id, result });
+                    }
+                } catch (err) {
+                    if (!signal.aborted) {
+                        sendJson({
+                            type: "result",
+                            id: msg.id,
+                            error: canvasToolError(err),
+                        });
+                    }
+                } finally {
+                    activeCalls.delete(msg.id);
+                }
+            })();
         };
-        const closeSocket = openLocalSocket(`/events?clientId=${canvasMcpClientId}`, (type, data) => {
-            if (type === "hello") hello(data);
-            else if (type === "tool_cancel") calls.get(data.requestId)?.abort();
-            else if (type === "tool_call") toolCall(data);
-        }, () => { ready = false; for (const call of calls.values()) call.abort(); reportError(); });
-        const unsubscribe = useAgentStore.subscribe((state, previous) => {
-            if (state.canvasContext?.snapshot.projectId !== previous.canvasContext?.snapshot.projectId || state.canvasContext?.snapshot.title !== previous.canvasContext?.snapshot.title) {
+
+        const scheduleReconnect = () => {
+            if (lifecycle.signal.aborted) return;
+            const delay = RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)];
+            attempt += 1;
+            clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(() => {
+                void connect();
+            }, delay);
+        };
+
+        const connect = async () => {
+            if (lifecycle.signal.aborted) return;
+            try {
+                const ticket = await useCanvasMcpStore.getState().createWsTicket(lifecycle.signal);
+                if (lifecycle.signal.aborted) return;
+                const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+                const currentProjectId = useAgentStore.getState().canvasContext?.snapshot.projectId ?? "";
+                const wsUrl = `${proto}//${window.location.host}/api/canvas/mcp/ws?ticket=${encodeURIComponent(ticket)}&clientId=${encodeURIComponent(canvasMcpClientId)}&projectId=${encodeURIComponent(currentProjectId)}`;
+                const ws = new WebSocket(wsUrl);
+                socket = ws;
+
+                ws.onmessage = (event) => {
+                    if (typeof event.data !== "string") return;
+                    let msg: HubMessage;
+                    try {
+                        msg = JSON.parse(event.data) as HubMessage;
+                    } catch {
+                        return;
+                    }
+                    if (msg.type === "ready") {
+                        ready = true;
+                        attempt = 0;
+                        useCanvasMcpStore.getState().setState({ connected: true, error: "" });
+                        clearInterval(pingTimer);
+                        pingTimer = setInterval(() => {
+                            sendJson({ type: "ping" });
+                        }, WS_PING_INTERVAL_MS);
+                        void publishState();
+                    } else if (msg.type === "cancel") {
+                        activeCalls.get(msg.id)?.abort();
+                    } else if (msg.type === "call") {
+                        runToolCall(msg);
+                    }
+                };
+
+                ws.onclose = () => {
+                    ready = false;
+                    clearInterval(pingTimer);
+                    abortAllCalls();
+                    if (!lifecycle.signal.aborted) {
+                        useCanvasMcpStore.getState().setState({ connected: false });
+                        scheduleReconnect();
+                    }
+                };
+
+                ws.onerror = () => {
+                    // Close handler manages state and backoff reconnect cleanly.
+                };
+            } catch (err) {
+                if (!lifecycle.signal.aborted) {
+                    useCanvasMcpStore.getState().setState({
+                        connected: false,
+                        error: err instanceof Error ? err.message : "词元云端 MCP 连接失败，正在重试…",
+                    });
+                    scheduleReconnect();
+                }
+            }
+        };
+
+        const unsubscribeAgent = useAgentStore.subscribe((state, previous) => {
+            if (
+                state.canvasContext?.snapshot.projectId !== previous.canvasContext?.snapshot.projectId ||
+                state.canvasContext?.snapshot.title !== previous.canvasContext?.snapshot.title
+            ) {
                 clearTimeout(publishTimer);
-                publishTimer = setTimeout(() => void publish().catch(reportError), 300);
+                publishTimer = setTimeout(() => {
+                    void publishState();
+                }, 300);
             }
         });
-        window.addEventListener("focus", activate);
-        document.addEventListener("visibilitychange", activate);
+
+        void connect();
+
         return () => {
             ready = false;
             clearTimeout(publishTimer);
-            closeSocket();
-            controller.abort();
-            unsubscribe();
-            window.removeEventListener("focus", activate);
-            document.removeEventListener("visibilitychange", activate);
+            clearTimeout(reconnectTimer);
+            clearInterval(pingTimer);
+            abortAllCalls();
+            unsubscribeAgent();
+            lifecycle.abort();
+            socket?.close();
             useCanvasMcpStore.getState().setState({ connected: false });
         };
-    }, [enabled]);
+    }, [enabled, hasToken, hydrated, userId]);
 
     return null;
-}
-
-async function canvasBridgeRequest(path: string, body: unknown, signal?: AbortSignal) {
-    const response = await fetch(`${path}?clientId=${canvasMcpClientId}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
-    if (!response.ok) throw new Error("CANVAS_CONNECTION_FAILED");
 }

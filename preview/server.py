@@ -23,6 +23,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "apps", "we
 DEFAULT_PLUGINS_DIR = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..", "ops-work", "canvas-v1-upgrade-20261201", "plugins")
 )
+SHOWCASE_CANVAS_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "..", "ops-work", "jimeng-canvas-importer", "output")
+)
 PORT = int(os.environ.get("PREVIEW_PORT", "4173"))
 QUOTA_PER_UNIT = 500000
 
@@ -69,6 +72,8 @@ BASE_MODELS = [
     {"id": "gpt-image-2.5-sunburst", "capability": "image"},
     {"id": "gpt-image-2.6-flare", "capability": "image"},
     {"id": "gpt-image-2.6-sunburst", "capability": "image"},
+    {"id": "Seedream-5.5", "capability": "image"},
+    {"id": "图片超清", "capability": "image"},
     {"id": "banana-2.1", "capability": "image"},
     {
         "id": "Wan-3.0-720p",
@@ -175,6 +180,55 @@ BASE_MODELS = [
         },
     },
     {
+        "id": "Seedance-2.5-视频编辑",
+        "capability": "video",
+        "video": {
+            "min_seconds": 4,
+            "max_seconds": 30,
+            "resolutions": ["720p", "1080p"],
+            "default_resolution": "720p",
+            "max_images": 10,
+            "max_videos": 1,
+            "max_audios": 5,
+            "min_videos": 1,
+            "frames": False,
+        },
+    },
+    {
+        "id": "视频超分",
+        "capability": "video",
+        "video": {
+            "min_seconds": 1,
+            "max_seconds": 600,
+            "resolutions": ["720p", "1080p", "2k", "4k"],
+            "default_resolution": "1080p",
+            "max_images": 0,
+            "max_videos": 1,
+            "max_audios": 0,
+            "min_videos": 1,
+            "source_video_duration": True,
+            "prompt_optional": True,
+            "frames": False,
+        },
+    },
+    {
+        "id": "深度动作捕捉(白模)",
+        "capability": "video",
+        "video": {
+            "min_seconds": 1,
+            "max_seconds": 30,
+            "resolutions": ["480p", "720p"],
+            "default_resolution": "720p",
+            "max_images": 0,
+            "max_videos": 1,
+            "max_audios": 0,
+            "min_videos": 1,
+            "source_video_duration": True,
+            "prompt_optional": True,
+            "frames": False,
+        },
+    },
+    {
         "id": "Seedance-2.0-720p",
         "capability": "video",
         "video": {
@@ -226,6 +280,8 @@ ICON_BY_ID = {
     "gpt-image-2.5-sunburst": "OpenAI",
     "gpt-image-2.6-flare": "OpenAI",
     "gpt-image-2.6-sunburst": "OpenAI",
+    "Seedream-5.5": "Doubao.Color",
+    "图片超清": "Doubao.Color",
     "banana-2.1": "NanoBanana.Color",
     "Wan-3.0-720p": "Qwen.Color",
     "Wan-3.0-1080p": "Qwen.Color",
@@ -234,6 +290,9 @@ ICON_BY_ID = {
     "Seedance-2.5-480p": "Doubao.Color",
     "Seedance-2.5-720p": "Doubao.Color",
     "Seedance-2.5-720p-one": "Doubao.Color",
+    "Seedance-2.5-视频编辑": "Doubao.Color",
+    "视频超分": "Doubao.Color",
+    "深度动作捕捉(白模)": "Doubao.Color",
     "Seedance-2.0-720p": "Doubao.Color",
     "Seedance-2.0-fast-720p": "Doubao.Color",
     "MiniMax-H3": "Minimax.Color",
@@ -325,9 +384,116 @@ PRICING_DATA = [
     {"model_name": "Seedance-2.5-480p", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '(u("video_input") ? 0.14 : 0.07) * u("seconds")', "enable_groups": ["default"]},
     {"model_name": "Seedance-2.5-720p", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '(u("video_input") ? 0.24 : 0.12) * u("seconds")', "enable_groups": ["default"]},
     {"model_name": "Seedance-2.5-720p-one", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '0.15 * u("seconds")', "enable_groups": ["default"]},
+    {"model_name": "Seedream-5.5", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '0.06', "enable_groups": ["default"]},
+    {"model_name": "图片超清", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '0.08', "enable_groups": ["default"]},
+    {"model_name": "Seedance-2.5-视频编辑", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '0.20 * u("seconds")', "enable_groups": ["default"]},
+    {"model_name": "视频超分", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '0.05 * u("seconds")', "enable_groups": ["default"]},
+    {"model_name": "深度动作捕捉(白模)", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '0.08 * u("seconds")', "enable_groups": ["default"]},
     {"model_name": "Seedance-2.0-720p", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '0.10 * u("seconds")', "enable_groups": ["default"]},
     {"model_name": "Seedance-2.0-fast-720p", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '0.06 * u("seconds")', "enable_groups": ["default"]},
     {"model_name": "MiniMax-H3", "quota_type": 1, "billing_mode": "tiered_expr", "billing_expr": '0.09 * u("seconds")', "enable_groups": ["default"]},
+]
+
+PREVIEW_SHOWCASE_ITEMS = [
+    {
+        "id": 201,
+        "title": "《丑狐》第五集",
+        "category": "video",
+        "model_name": "Seedance-2.5-720p",
+        "model_icon": "Doubao.Color",
+        "description": "提示词：90年代香港志怪电影风格，丑狐来到报恩寺山门外寻找了然和尚，60节点完整分镜工作流（支持画布复刻）。",
+        "asset_url": "/api/showcase/canvas-assets/chouhu-ep5/showcase-video.mp4" if os.path.exists(os.path.join(SHOWCASE_CANVAS_DIR, "chouhu-ep5", "showcase-video.mp4")) else "/canvas/templates/rooftop-chase/final-video.mp4",
+        "cover_url": "/api/showcase/canvas-assets/chouhu-ep5/showcase-cover.jpg" if os.path.exists(os.path.join(SHOWCASE_CANVAS_DIR, "chouhu-ep5", "showcase-cover.jpg")) else "/canvas/templates/rooftop-chase/rooftop-scene.jpg",
+        "file_bytes": os.path.getsize(os.path.join(SHOWCASE_CANVAS_DIR, "chouhu-ep5", "showcase-video.mp4")) if os.path.exists(os.path.join(SHOWCASE_CANVAS_DIR, "chouhu-ep5", "showcase-video.mp4")) else 5198640,
+        "featured": True,
+        "has_html": False,
+        "has_canvas_template": os.path.exists(os.path.join(SHOWCASE_CANVAS_DIR, "chouhu-ep5", "template.json")),
+        "created_at": 1796190000,
+    },
+    {
+        "id": 111,
+        "title": "天台高燃动作追逐短片",
+        "category": "video",
+        "model_name": "Seedance-2.5-720p",
+        "model_icon": "Doubao.Color",
+        "description": "提示词：韩国动作电影风格，冷峻女特工在雨夜摩天大楼天台脚手架之间疾驰追逐，电影广角跟拍，霓虹反光与水花飞溅。",
+        "asset_url": "/canvas/templates/rooftop-chase/final-video.mp4",
+        "cover_url": "/canvas/templates/rooftop-chase/rooftop-scene.jpg",
+        "file_bytes": 5198640,
+        "featured": True,
+        "has_html": False,
+        "created_at": 1796180000,
+    },
+    {
+        "id": 110,
+        "title": "冬季学院打雪仗动漫",
+        "category": "video",
+        "model_name": "Seedance-2.5-720p",
+        "model_icon": "Doubao.Color",
+        "description": "提示词：日系剧场版动画质感，冬日校园操场雪花纷飞，少年少女欢快打雪仗，逆光发丝发光，镜头环绕推进。",
+        "asset_url": "/canvas/templates/rooftop-chase/final-video.mp4",
+        "cover_url": "/canvas/templates/rooftop-chase/storyboard-sheet.jpg",
+        "file_bytes": 5198640,
+        "featured": True,
+        "has_html": False,
+        "created_at": 1796170000,
+    },
+    {
+        "id": 109,
+        "title": "极简未来女特工角色定妆",
+        "category": "image",
+        "model_name": "gpt-image-2.5-flare",
+        "model_icon": "OpenAI",
+        "description": "提示词：电影级写实人像，身穿黑色机能风风衣的女主角半身特写，冷调城市霓虹侧逆光，85mm 定焦浅景深。",
+        "asset_url": "/canvas/templates/rooftop-chase/heroine-portrait.jpg",
+        "cover_url": "/canvas/templates/rooftop-chase/heroine-portrait.jpg",
+        "file_bytes": 240000,
+        "featured": True,
+        "has_html": False,
+        "created_at": 1796160000,
+    },
+    {
+        "id": 108,
+        "title": "角色三视图设定集",
+        "category": "image",
+        "model_name": "Seedream-5.5",
+        "model_icon": "Doubao.Color",
+        "description": "提示词：专业角色三视图设定图，正面、侧面、背面全身比例一致，素雅灰白影棚底色，服装材质清晰可辨。",
+        "asset_url": "/canvas/templates/rooftop-chase/heroine-three-view.jpg",
+        "cover_url": "/canvas/templates/rooftop-chase/heroine-three-view.jpg",
+        "file_bytes": 310000,
+        "featured": False,
+        "has_html": False,
+        "created_at": 1796150000,
+    },
+    {
+        "id": 107,
+        "title": "高空暴雨都市氛围场景",
+        "category": "image",
+        "model_name": "banana-2.1",
+        "model_icon": "NanoBanana.Color",
+        "description": "提示词：广角电影场景概念设计，摩天楼群天台积水倒映着蓝色激光束，远景城市霓虹雾气弥漫，高动态光影。",
+        "asset_url": "/canvas/templates/rooftop-chase/rooftop-scene.jpg",
+        "cover_url": "/canvas/templates/rooftop-chase/rooftop-scene.jpg",
+        "file_bytes": 350000,
+        "featured": False,
+        "has_html": False,
+        "created_at": 1796140000,
+    },
+    {
+        "id": 106,
+        "title": "旧版下架模型兼容测试视频",
+        "category": "video",
+        "model_name": "grok-imagine-video-1.5",
+        "model_icon": "Grok",
+        "description": "提示词：测试已下架模型做同款时的优雅降级提示，保留完整提示词并沿用当前可用视频模型。",
+        "asset_url": "/canvas/templates/rooftop-chase/final-video.mp4",
+        "cover_url": "/canvas/templates/rooftop-chase/storyboard-sheet.jpg",
+        "file_bytes": 5198640,
+        "featured": False,
+        "has_html": False,
+        "created_at": 1796130000,
+    },
 ]
 
 STATE = {
@@ -706,6 +872,61 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if url_path == "/api/canvas/bootstrap":
             self._json(build_bootstrap())
+            return
+        if url_path == "/api/showcase/items":
+            self._json({"success": True, "message": "", "data": PREVIEW_SHOWCASE_ITEMS})
+            return
+        if url_path == "/api/showcase/items/201/canvas":
+            tpl_path = os.path.join(SHOWCASE_CANVAS_DIR, "chouhu-ep5", "template.json")
+            if not os.path.isfile(tpl_path):
+                self._json({"success": False, "message": "模板不存在"}, 404)
+                return
+            with open(tpl_path, "r", encoding="utf-8") as fh:
+                self._json({"success": True, "message": "", "data": json.load(fh)})
+            return
+        if url_path.startswith("/api/showcase/canvas-assets/"):
+            rest = url_path[len("/api/showcase/canvas-assets/") :].strip("/")
+            parts = rest.split("/", 1)
+            if len(parts) != 2 or not re.match(r"^[a-z0-9][a-z0-9_-]{1,63}$", parts[0]):
+                self.send_error(404)
+                return
+            slug, fname = parts
+            if fname in ("showcase-video.mp4", "showcase-cover.jpg"):
+                fpath = os.path.join(SHOWCASE_CANVAS_DIR, slug, fname)
+            elif re.match(r"^[a-zA-Z0-9_-]{1,64}\.(jpg|jpeg|png|webp|gif|mp4|webm|mov|mp3)$", fname):
+                fpath = os.path.join(SHOWCASE_CANVAS_DIR, slug, "assets", fname)
+            else:
+                self.send_error(404)
+                return
+            if not os.path.isfile(fpath):
+                self.send_error(404)
+                return
+            ext = os.path.splitext(fname)[1].lower()
+            ctype = self.extensions_map.get(ext, "application/octet-stream")
+            total = os.path.getsize(fpath)
+            range_hdr = self.headers.get("Range")
+            if range_hdr and range_hdr.startswith("bytes="):
+                spec = range_hdr[len("bytes=") :].split(",")[0].strip()
+                start_s, _, end_s = spec.partition("-")
+                start = int(start_s) if start_s else 0
+                end = int(end_s) if end_s else total - 1
+                end = min(end, total - 1)
+                if start <= end < total:
+                    length = end - start + 1
+                    with open(fpath, "rb") as fh:
+                        fh.seek(start)
+                        chunk = fh.read(length)
+                    self.send_response(206)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                    self.send_header("Content-Length", str(length))
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                    return
+            with open(fpath, "rb") as fh:
+                data = fh.read()
+            self._bytes(data, ctype, nosniff=True)
             return
         if url_path == "/api/user/models/detail":
             self._json({"success": True, "message": "", "data": TEXT_MODELS})

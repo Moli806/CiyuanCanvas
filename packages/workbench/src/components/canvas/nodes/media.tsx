@@ -44,7 +44,8 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
             <span className="text-sm">{video ? "空视频节点" : "空音频节点"}</span>
         </div>
     );
-    const source = { kind: resource.kind, storageKey: resource.storageKey, url: resource.url, signal: resource.signal };
+    const posterUrl = typeof node.metadata?.poster === "string" && node.metadata.poster ? node.metadata.poster : undefined;
+    const source = { kind: resource.kind, storageKey: resource.storageKey, url: resource.url, posterUrl, signal: resource.signal };
     const canvas = { projectId: ctx.getSnapshot().projectId, nodeId: node.id, contributionId: resource.contributionId };
     if (resource.kind === "video") return <MediaPlayer source={source} read={ctx.media.read} canvas={canvas} className="h-full w-full rounded-[18px] bg-black object-contain" />;
     return (

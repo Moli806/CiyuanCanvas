@@ -3,15 +3,19 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { saveAs } from "file-saver";
 import mime from "mime";
 import { toast } from "sonner";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 
 import type { CanvasAssetInput } from "@infinite-canvas/plugin-sdk";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import type { StoredOutputAudio, StoredOutputImage, StoredOutputVideo } from "@infinite-canvas/shared/sync-records";
+import { CiyuanCreateShortcuts } from "@workbench/ciyuan/create-shortcuts";
 import { getCiyuanModel, usesSourceVideoDuration } from "@workbench/ciyuan/catalog";
 import { resumeImageAttempts } from "@workbench/ciyuan/image-attempts";
 import { CiyuanPromptOptimizerDialog } from "@workbench/ciyuan/prompt-optimizer-dialog";
+import { extractShowcasePrompt, type CiyuanShowcaseItem } from "@workbench/ciyuan/showcase";
+import { CiyuanShowcaseFeed } from "@workbench/ciyuan/showcase-feed";
 import { useWorkbenchModel } from "@workbench/ciyuan/use-workbench-model";
+import { matchWorkbenchModelOption } from "@workbench/ciyuan/workbench-handoff";
 import { GenerationWorkspaceSheet } from "@workbench/components/generation-history";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { ImagePreviewGroup } from "@workbench/components/ui/image-preview-group";
@@ -65,6 +69,7 @@ export default function CreatePage() {
     const effectiveConfig = useEffectiveConfig();
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const location = useLocation();
     const [searchParams, setSearchParams] = useSearchParams();
     const hasAudioModels = selectableModelsByCapability(effectiveConfig, "audio").length > 0;
     const modeParam = searchParams.get("mode") ?? searchParams.get("type");
@@ -87,6 +92,7 @@ export default function CreatePage() {
     const [assetPickerOpen, setAssetPickerOpen] = useState(false);
     const [historyOpen, setHistoryOpen] = useState(false);
     const feed = useRef<HTMLDivElement>(null);
+    const blankScrollRef = useRef<HTMLDivElement>(null);
     const touched = useRef(false);
     const pageSignal = useRef(new AbortController());
     const pageAbort = () => pageSignal.current.signal;
@@ -160,11 +166,12 @@ export default function CreatePage() {
             return;
         }
         const parsed = parseCreateMode(modeParam, hasAudioModels);
-        if (parsed && appliedModeParam.current !== modeParam) {
-            appliedModeParam.current = modeParam;
+        const modeKey = `${location.key}|${modeParam}`;
+        if (parsed && appliedModeParam.current !== modeKey) {
+            appliedModeParam.current = modeKey;
             setType(parsed);
         }
-    }, [modeParam, hasAudioModels]);
+    }, [location.key, modeParam, hasAudioModels]);
 
     useEffect(() => {
         const pending = takeCreateDraft();
@@ -242,13 +249,16 @@ export default function CreatePage() {
         if (sessionParam || promptParam || runParam) return;
         const id = createSessionId();
         setActiveSessionId(id);
+        if (!searchParams.has("handoff")) {
+            setPrompt("");
+        }
         const next = new URLSearchParams(searchParams);
         next.set("session", id);
         if (next.get("mode") === "audio" && !hasAudioModels) next.set("mode", "image");
         setSearchParams(next, { replace: true });
         // 创作页没有指定对话时保留地址栏中的 mode/model/handoff 参数，只补全 session。
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [sessionParam, promptParam, runParam]);
+    }, [sessionParam, promptParam, runParam, location.key]);
 
     useEffect(() => {
         if (!sessionParam || !loaded || !agent.ready || sessionParam === activeSessionId) return;
@@ -669,23 +679,58 @@ export default function CreatePage() {
         openConfigDialog,
         onStop: agentRunning ? agent.stop : undefined,
     };
+    const handleUseShowcaseItem = useCallback((item: CiyuanShowcaseItem) => {
+        const targetMode: "image" | "video" = item.category === "video" ? "video" : "image";
+        const nextPrompt = extractShowcasePrompt(item.description);
+        setType(targetMode);
+        setPrompt(nextPrompt);
+        if (targetMode === "video") {
+            updateCreateConfig("videoMode", "reference");
+        }
+        const matched = matchWorkbenchModelOption(item.model_name, selectableModelsByCapability(effectiveConfig, targetMode));
+        if (matched) {
+            selectModel(matched);
+            toast.success(`已填入「${item.title}」的同款模型与提示词`, workbenchMessageOptions.success);
+        } else {
+            toast.info(
+                item.model_name
+                    ? `原模型「${item.model_name}」暂不可用，已填入提示词，可直接使用当前模型创作`
+                    : `已填入「${item.title}」的提示词`,
+                workbenchMessageOptions.info,
+            );
+        }
+        blankScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    }, [effectiveConfig, selectModel, updateCreateConfig]);
+
     const composer = <CreateComposer {...composerProps} />;
 
     return (
         <main className="flex h-full min-w-0 overflow-hidden bg-background text-foreground">
             <section className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.16)_1px,transparent_1px)]">
-                {blank ? <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center px-6 pb-10">
+                {blank ? <div ref={blankScrollRef} className="thin-scrollbar relative min-h-0 flex-1 overflow-y-auto px-5 pb-16 pt-8 sm:px-8 lg:px-10 lg:pt-10">
                     <Button type="button" variant="ghost" size="sm" className="absolute right-4 top-4 lg:hidden" onClick={() => setHistoryOpen(true)}><History data-icon="inline-start" />创作记录</Button>
-                    <h2 className="text-balance text-center text-3xl font-semibold tracking-tight sm:text-[38px]">{greeting()}，今天想要创作什么？</h2>
-                    <div className="mt-6 flex w-full max-w-[900px] flex-wrap items-center justify-center gap-2">
-                        {PRESET_PROMPTS.map((preset) => (
-                            <button key={preset} type="button" title="点击填入输入框" aria-label={`填入提示词：${preset}`} onClick={() => setPrompt(preset)}
-                                className="rounded-full border border-border/70 bg-card px-4 py-2 text-sm text-muted-foreground shadow-sm transition-colors hover:border-foreground/20 hover:text-foreground">
-                                {preset}
-                            </button>
-                        ))}
+                    <div className="mx-auto flex w-full max-w-[1000px] flex-col items-center">
+                        <h2 className="text-balance text-center text-3xl font-semibold tracking-tight sm:text-[38px]">{greeting()}，今天想要创作什么？</h2>
+                        <div className="mt-7 w-full"><CreateComposer {...composerProps} inline /></div>
+                        <div className="mt-5 flex w-full flex-wrap items-center justify-center gap-2">
+                            {PRESET_PROMPTS.map((preset) => (
+                                <button key={preset} type="button" title="点击填入输入框" aria-label={`填入提示词：${preset}`} onClick={() => setPrompt(preset)}
+                                    className="rounded-full border border-border/70 bg-card px-3.5 py-1.5 text-xs text-muted-foreground shadow-xs transition-colors hover:border-foreground/20 hover:text-foreground sm:text-sm">
+                                    {preset}
+                                </button>
+                            ))}
+                        </div>
                     </div>
-                    <div className="mt-8 w-full max-w-[1000px]"><CreateComposer {...composerProps} inline /></div>
+                    <div className="mx-auto mt-8 w-full max-w-[1280px]">
+                        <CiyuanCreateShortcuts />
+                    </div>
+                    <div className="mx-auto mt-10 w-full max-w-[1280px]">
+                        <div className="mb-4 flex items-baseline justify-between gap-2">
+                            <h3 className="text-base font-semibold text-foreground">精选作品灵感</h3>
+                            <span className="text-xs text-muted-foreground">点击作品看细节，点「做同款」一键带入模型与提示词</span>
+                        </div>
+                        <CiyuanShowcaseFeed mode="home" onUseSameStyle={handleUseShowcaseItem} />
+                    </div>
                 </div> : <>
                     <div ref={feed} className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-6 pb-72 pt-8 lg:px-10 lg:pt-10">
                         <div className="mx-auto w-full max-w-[1000px]">

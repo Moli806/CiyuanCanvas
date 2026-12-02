@@ -6,6 +6,7 @@ import type { PluginLayout, PluginLayoutProps } from "@infinite-canvas/plugin-sd
 import { layouts, pages } from "@infinite-canvas/plugin-sdk/builtin";
 import type { RegisteredContribution, ScopeBinding } from "@infinite-canvas/plugin-sdk/runtime";
 import type { PluginScope } from "@infinite-canvas/plugin-sdk/scope";
+import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { BrandLogo } from "@workbench/ciyuan/brand-logo";
 import { LocalDataNotice } from "@workbench/ciyuan/local-data-notice";
 import { AgentPanel } from "@workbench/components/agent/agent-panel";
@@ -31,6 +32,7 @@ const brand = <Link to="/" className="inline-flex shrink-0 items-center gap-2 wh
 type NavigationEntry = Omit<PluginLayoutProps["items"][number], "label"> & {
     hidden?: boolean;
     icon: ReactNode;
+    badge?: { text: string; tone?: "hot" | "new" };
 };
 
 function LayoutFrame({ entry, parentSignal, fallback, ...props }: Pick<PluginLayoutProps, "items" | "actions" | "navigation" | "children"> & { entry: RegisteredContribution<PluginLayout>; parentSignal: AbortSignal; fallback: ReactNode }) {
@@ -62,9 +64,10 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const viewId = useId();
     const binding = usePluginViewScope(`navigation:${viewId}`);
     const layout = getSelectedLayout();
-    const catalog: NavigationEntry[] = tools.map(({ slug, label, icon: Icon }) => ({
+    const catalog: NavigationEntry[] = tools.map(({ slug, label, icon: Icon, badge }) => ({
         id: slug, title: label, to: `/${slug}`, active: pathname.split("/")[1] === slug,
         icon: <Icon className="size-4" />,
+        badge,
     }));
     for (const { item, entry } of binding ? getPluginContributions(pages, binding) : []) {
         if (!item.navigation) continue;
@@ -72,7 +75,21 @@ export default function UserLayout({ children }: { children: ReactNode }) {
         const active = extension?.params.pageId === entry.id;
         catalog.push({ id: entry.id, title: item.title, to, active, icon: item.icon ?? <Puzzle className="size-4" /> });
     }
-    const entries = (binding ? resolveNavigation(catalog, binding) : catalog).map(({ icon, ...item }) => ({ ...item, label: <>{icon}<span>{item.title}</span></> }));
+    const entries = (binding ? resolveNavigation(catalog, binding) : catalog).map(({ icon, badge, ...item }) => ({
+        ...item,
+        label: <>
+            {icon}
+            <span className="flex-1 truncate">{item.title}</span>
+            {badge ? (
+                <span className={cn(
+                    "ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                    badge.tone === "hot"
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                        : "border border-sky-500/35 bg-sky-500/10 text-sky-600 dark:text-sky-300",
+                )}>{badge.text}</span>
+            ) : null}
+        </>,
+    }));
     const items = entries.filter((item) => !item.hidden);
     const actions = <UserStatusActions />;
     const navigation = <AppTopNav items={items} brand={brand} actions={actions} />;

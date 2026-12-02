@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { getCiyuanDatabaseUserId } from "@workbench/startup/ciyuan";
+import { CanvasMcpBridge } from "@workbench/components/agent/canvas-mcp-bridge";
 import { BrandLogo } from "./brand-logo";
 import { resumeImageAttempts } from "./image-attempts";
 import { convertLegacyServerProjects, migrateV020LocalData } from "./migrate-v020";
@@ -98,7 +99,12 @@ export function CiyuanGate({ children }: { children: ReactNode }) {
         window.location.replace(`/sign-in?redirect=${encodeURIComponent(redirect)}`);
     }, [status]);
 
-    if (status === "ready") return <>{children}</>;
+    if (status === "ready") return (
+        <>
+            <CanvasMcpBridge />
+            {children}
+        </>
+    );
 
     return (
         <div className="flex h-dvh flex-col items-center justify-center gap-5 bg-background px-6 text-center text-foreground">

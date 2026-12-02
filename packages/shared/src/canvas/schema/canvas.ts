@@ -77,6 +77,7 @@ export const nodeMetadataSchema = z.object({
     primaryImageId: z.string().optional(),
     storageKey: z.string().optional(),
     mimeType: z.string().optional(),
+    poster: z.string().optional(),
     bytes: z.number().optional(),
     durationMs: z.number().optional(),
     tasks: z.array(z.object({ taskId: z.string(), projectId: z.string(), nodeId: z.string(), slotId: z.string().optional(), sourceId: z.string() })).optional(),

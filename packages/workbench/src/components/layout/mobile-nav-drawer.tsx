@@ -3,6 +3,7 @@ import { Menu, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { PluginLayoutProps } from "@infinite-canvas/plugin-sdk";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
+import { SIDEBAR_FEATURED_MODELS } from "@workbench/components/layout/app-sidebar";
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@workbench/components/ui/sheet";
 
 export function MobileNavDrawer({ items }: { items: PluginLayoutProps["items"] }) {
@@ -39,6 +40,24 @@ export function MobileNavDrawer({ items }: { items: PluginLayoutProps["items"] }
                         {item.label}
                     </Link>
                 </SheetClose>)}
+                <div className="my-3 border-t border-border/60" />
+                {SIDEBAR_FEATURED_MODELS.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                        <SheetClose key={item.id} asChild>
+                            <Link
+                                to={item.to}
+                                className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-inherit transition hover:bg-muted [&_svg]:size-5"
+                            >
+                                <Icon className={cn("size-5 shrink-0", item.iconClassName)} />
+                                <span className={cn("min-w-0 flex-1 truncate", item.labelClassName)}>{item.label}</span>
+                                <span className="ml-auto shrink-0 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-sky-600 dark:text-sky-300">
+                                    New
+                                </span>
+                            </Link>
+                        </SheetClose>
+                    );
+                })}
             </nav>
         </SheetContent>
     </Sheet>;

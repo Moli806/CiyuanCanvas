@@ -8,8 +8,10 @@ import CanvasPage from "@infinite-canvas/workbench/pages/canvas";
 import CanvasProjectPage from "@infinite-canvas/workbench/pages/canvas/project";
 import CreatePage from "@infinite-canvas/workbench/pages/create";
 import CreateHistoryPage from "@infinite-canvas/workbench/pages/create/history";
+import ExplorePage from "@infinite-canvas/workbench/pages/explore";
 import NotFound from "@infinite-canvas/workbench/pages/not-found";
 import PromptsPage from "@infinite-canvas/workbench/pages/prompts";
+import ToolsPage from "@infinite-canvas/workbench/pages/tools";
 import { useConfigStore } from "@infinite-canvas/workbench/stores/use-config-store";
 
 function LegacyCreateRedirect({ mode }: { mode: "image" | "video" }) {
@@ -44,6 +46,8 @@ export const router = createBrowserRouter([
             { path: "/create/history", element: <CreateHistoryPage /> },
             { path: "/create", element: <CreatePage /> },
             { path: "/assets", element: <AssetsPage /> },
+            { path: "/explore", element: <ExplorePage /> },
+            { path: "/tools", element: <ToolsPage /> },
             { path: "/prompts", element: <PromptsPage /> },
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <CanvasProjectPage /> },
