@@ -8,7 +8,6 @@ import CanvasPage from "@infinite-canvas/workbench/pages/canvas";
 import CanvasProjectPage from "@infinite-canvas/workbench/pages/canvas/project";
 import CreatePage from "@infinite-canvas/workbench/pages/create";
 import CreateHistoryPage from "@infinite-canvas/workbench/pages/create/history";
-import HomePage from "./pages/home";
 import NotFound from "@infinite-canvas/workbench/pages/not-found";
 import PromptsPage from "@infinite-canvas/workbench/pages/prompts";
 import { useConfigStore } from "@infinite-canvas/workbench/stores/use-config-store";
@@ -24,7 +23,7 @@ function ConfigRedirect() {
     const navigate = useNavigate();
     useEffect(() => {
         useConfigStore.getState().openConfigDialog(false);
-        navigate("/", { replace: true });
+        navigate("/create", { replace: true });
     }, [navigate]);
     return null;
 }
@@ -38,7 +37,7 @@ export const router = createBrowserRouter([
         ),
         children: [
             { path: "/extensions/:pageId", element: <PluginPageView /> },
-            { path: "/", element: <HomePage /> },
+            { path: "/", element: <Navigate to="/create" replace /> },
             { path: "/image", element: <LegacyCreateRedirect mode="image" /> },
             { path: "/video", element: <LegacyCreateRedirect mode="video" /> },
             { path: "/config", element: <ConfigRedirect /> },

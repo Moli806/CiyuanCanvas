@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="词元画布">
+<style>
+.fg{fill:#000000}
+@media (prefers-color-scheme:dark){.fg{fill:#FFFFFF}}
+</style>
+<g class="fg">
+<rect x="273" y="187" width="134" height="134"/>
+<rect x="445" y="187" width="134" height="134"/>
+<rect x="617" y="187" width="134" height="134"/>
+<rect x="101" y="359" width="134" height="134"/>
+<rect x="273" y="359" width="134" height="134"/>
+<rect x="445" y="359" width="134" height="134"/>
+<rect x="617" y="359" width="134" height="134"/>
+<rect x="789" y="359" width="134" height="134"/>
+<rect x="273" y="531" width="134" height="134"/>
+<rect x="617" y="531" width="134" height="134"/>
+<rect x="101" y="703" width="134" height="134"/>
+<rect x="617" y="703" width="134" height="134"/>
+<rect x="789" y="703" width="134" height="134"/>
+</g>
+</svg>

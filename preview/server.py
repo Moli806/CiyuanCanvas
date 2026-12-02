@@ -31,7 +31,6 @@ STATIC_PREFIXES = (
     "icons/",
     "brand/",
     "templates/",
-    "home/",
     "prompt-library/",
     "plugins/",
     "agents/",
