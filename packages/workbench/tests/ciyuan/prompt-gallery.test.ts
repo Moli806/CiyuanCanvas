@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import test, { after, mock } from "node:test";
 import type { StorageAdapter } from "@infinite-canvas/shared/storage";
@@ -67,10 +67,18 @@ initializeStorage({
 
 const directory = new URL("../../public/prompt-library/", import.meta.url);
 const manifest = JSON.parse(await readFile(new URL("manifest.json", directory), "utf8")) as {
-    registryCommit: string;
+    schemaVersion: number;
     total: number;
-    sources: Array<{ id: string; name: string; count: number; sha256: string; nativeUrl: string; sourceMode: "local" | "remote" }>;
+    categories: Array<{ name: string; count: number }>;
 };
+const catalogRaw = JSON.parse(await readFile(new URL("catalog.json", directory), "utf8")) as Array<{
+    id: string;
+    category: string;
+    title: string;
+    prompt: string;
+    tags: string[];
+    coverUrl: string;
+}>;
 const prefix = "/prompt-library/";
 
 after(() => {
@@ -81,8 +89,11 @@ after(() => {
 async function gallery() {
     const api = await import("../../src/services/api/prompts.ts");
     const library = await import("../../src/ciyuan/prompt-library.ts");
+    const taxonomy = await import("../../src/ciyuan/prompt-taxonomy.ts");
+    const showcase = await import("../../src/ciyuan/showcase.ts");
     library.retryPromptLibrary();
-    return { ...api, ...library };
+    showcase.clearCiyuanShowcaseCache();
+    return { ...api, ...library, ...taxonomy, ...showcase };
 }
 
 async function indexResponse(url: string) {
@@ -90,108 +101,121 @@ async function indexResponse(url: string) {
     return new Response(data, { headers: { "content-type": "application/json" } });
 }
 
-test("both gallery entry points page and search the local index, preserving presets and ignoring legacy source settings", async () => {
+test("catalog.json contains only clean Chinese entries with verified local WebP thumbnails and canonical taxonomy", async () => {
+    const { PROMPT_CATEGORIES, PROMPT_TAGS } = await gallery();
+    assert.equal(manifest.schemaVersion, 2);
+    assert.equal(catalogRaw.length, manifest.total);
+    assert.ok(catalogRaw.length >= 1000);
+
+    const catSet = new Set<string>(PROMPT_CATEGORIES);
+    const tagSet = new Set<string>(PROMPT_TAGS);
+    for (const item of catalogRaw) {
+        assert.ok(item.title.trim().length >= 2);
+        assert.ok(item.prompt.trim().length >= 15);
+        assert.ok(catSet.has(item.category), `unexpected category: ${item.category}`);
+        assert.ok(item.coverUrl.startsWith("thumbs/") && item.coverUrl.endsWith(".webp"));
+        for (const tag of item.tags) {
+            assert.ok(tagSet.has(tag), `unexpected dirty tag: ${tag}`);
+            assert.ok(!tag.includes("@") && !tag.includes("/"));
+        }
+    }
+    // Verify sample covers exist on disk cleanly
+    for (const item of catalogRaw.slice(0, 20)) {
+        await access(new URL(item.coverUrl, directory));
+    }
+});
+
+test("gallery merges 12 presets, dynamic /api/showcase/items without asset duplication, and local catalog.json", async () => {
     const api = await gallery();
-    const fetchCalls: string[] = [];
     const fetchMock = mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        assert.ok(url.startsWith(prefix), `unexpected fetch url: ${url}`);
         assert.equal(init?.credentials, "omit");
-        fetchCalls.push(url);
+        if (url === "/api/showcase/items") {
+            return Response.json({
+                success: true,
+                data: [
+                    {
+                        id: 139,
+                        title: "《丑狐》第五集",
+                        category: "video",
+                        model_name: "Seedance-2.5-720p",
+                        description: "提示词：【画面风格: 90年代香港电影风格】中景推进镜头穿过古寺门槛。",
+                        asset_url: "/showcase-assets/demo-vid.mp4",
+                        cover_url: "/showcase-assets/demo-cover.jpg",
+                        file_bytes: 1024,
+                        featured: true,
+                        has_html: false,
+                        created_at: 1796000000,
+                    },
+                    {
+                        id: 1,
+                        title: "《几猫 · 3A大作》",
+                        category: "html",
+                        model_name: "claude-fable-5-2",
+                        description: "3D 小游戏",
+                        cover_url: "/showcase-assets/game.webp",
+                        file_bytes: 1024,
+                        featured: true,
+                        has_html: true,
+                        created_at: 1796000000,
+                    },
+                ],
+            });
+        }
+        assert.ok(url.startsWith(prefix), `unexpected fetch url: ${url}`);
         return indexResponse(url);
     });
-    const { usePromptSourceStore } = await import("../../src/stores/use-prompt-source-store.ts");
-    const previous = usePromptSourceStore.getState().sources;
+
     try {
-        values.set("infinite-canvas-v1:prompt_source_store", JSON.stringify({
-            state: { sources: [{ id: "legacy", name: "Legacy", enabled: true, builtIn: false, url: "https://legacy.invalid/prompts", homepage: "" }] },
-            version: 0,
-        }));
-        usePromptSourceStore.setState({
-            sources: [{ id: "legacy", name: "Legacy", enabled: true, builtIn: false, url: "https://legacy.invalid/prompts", homepage: "" }],
-        });
-        const first = await api.fetchPrompts();
-        const second = await api.fetchPrompts({ page: 2 });
-        assert.equal(first.total, manifest.total + 6);
-        assert.equal(first.items.length, 20);
-        assert.equal(first.incomplete, false);
-        assert.equal(new Set([...first.items, ...second.items].map((item) => item.id)).size, 40);
-        assert.ok(!first.categories.includes("Legacy"));
+        const page1 = await api.fetchPrompts();
+        const page2 = await api.fetchPrompts({ page: 2 });
+        assert.equal(page1.total, manifest.total + 12 + 1);
+        assert.equal(page1.items.length, 20);
+        assert.equal(page1.incomplete, false);
+        assert.equal(new Set([...page1.items, ...page2.items].map((item) => item.id)).size, 40);
 
-        const coffee = await api.fetchPrompts({ keyword: "蒸汽", category: "视频与分镜" });
-        assert.deepEqual(coffee.items.map((item) => item.id), ["coffee-closeup"]);
+        // Categories and tags must stay strictly within Chinese canonical lists
+        const catSet = new Set<string>(api.PROMPT_CATEGORIES);
+        const tagSet = new Set<string>(api.PROMPT_TAGS);
+        assert.ok(page1.categories.every((cat) => catSet.has(cat)));
+        assert.ok(page1.tags.every((tag) => tagSet.has(tag)));
+        assert.ok(!page1.categories.some((cat) => /DavidWu|Freestylefly|YouMind|Awesome|Banana/i.test(cat)));
 
-        const source = manifest.sources[0];
-        const category = await api.fetchPrompts({ category: source.name });
-        assert.equal(category.total, source.count);
-        const sample = category.items[0];
-        const combined = await api.fetchPrompts({ keyword: sample.title, tag: sample.tags.slice(0, 1), category: source.name });
-        assert.ok(combined.items.some((item) => item.id === sample.id));
-        assert.equal(fetchCalls.length, manifest.sources.length + 1);
-    } finally {
-        usePromptSourceStore.setState({ sources: previous });
-        values.clear();
-        fetchMock.mock.restore();
-    }
-});
+        // Reused showcase item keeps exact /showcase-assets/ URL and matches both 站内精选 and 视频与分镜
+        const featured = await api.fetchPrompts({ category: "站内精选", keyword: "丑狐" });
+        assert.equal(featured.items.length, 1);
+        assert.equal(featured.items[0]?.coverUrl, "/showcase-assets/demo-cover.jpg");
+        assert.ok(!featured.items[0]?.prompt.startsWith("提示词："));
 
-test("remote text is looked up by native ID, read anonymously by digest, and shared by concurrent gallery and node actions", async () => {
-    const api = await gallery();
-    const source = manifest.sources.find((item) => item.sourceMode === "remote")!;
-    const nativeRequests: string[] = [];
-    let selectedId = "";
-    const fetchMock = mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.startsWith(prefix)) return indexResponse(url);
-        nativeRequests.push(url);
-        assert.equal(init?.integrity, `sha256-${Buffer.from(source.sha256, "hex").toString("base64")}`);
-        assert.equal(init?.credentials, "omit");
-        assert.equal(init?.referrerPolicy, "no-referrer");
-        assert.equal(init?.redirect, "error");
-        assert.equal(init?.mode, "cors");
-        assert.equal(init?.cache, "no-store");
-        if (url === source.nativeUrl) return new Response("", { status: 503 });
-        return Response.json([{ id: "unrelated", prompt: "other" }, { id: selectedId, prompt: "Original\npublic text" }]);
-    });
-    try {
-        const sample = (await api.fetchPrompts({ category: source.name })).items[0];
-        selectedId = sample.id;
-        assert.equal(sample.prompt, "");
-        assert.equal(nativeRequests.length, 0);
+        const videoFiltered = await api.fetchPrompts({ category: "视频与分镜", keyword: "丑狐" });
+        assert.equal(videoFiltered.items.length, 1);
 
-        const result = await Promise.all([api.resolveLibraryPrompt(sample), api.resolveLibraryPrompt(sample)]);
-        assert.ok(result.every((item) => item.id === sample.id && item.prompt === "Original\npublic text" && item.coverUrl === sample.coverUrl));
-        assert.deepEqual(nativeRequests, [
-            source.nativeUrl,
-            `https://cdn.jsdelivr.net/gh/yukkcat/image-prompts@${manifest.registryCommit}/dist/sources/${source.id}.json`,
-        ]);
-
-        const localSource = manifest.sources.find((item) => item.sourceMode === "local")!;
-        const direct = (await api.fetchPrompts({ category: localSource.name })).items[0];
-        assert.ok(direct.prompt.trim().length > 0);
-        assert.equal(await api.resolveLibraryPrompt(direct), direct);
-        assert.equal(nativeRequests.length, 2);
+        // Non-visual html showcase item must be excluded
+        const gameSearch = await api.fetchPrompts({ keyword: "几猫" });
+        assert.equal(gameSearch.total, 0);
     } finally {
         fetchMock.mock.restore();
     }
 });
 
-test("a missing index leaves presets available and an explicit retry restores all sources", async () => {
+test("missing catalog leaves presets available cleanly and retry restores all sources", async () => {
     const api = await gallery();
     let mode: "404" | "ok" = "404";
     const fetchMock = mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/showcase/items") return new Response("unavailable", { status: 500 });
         if (mode === "404") return new Response("not found", { status: 404 });
-        return indexResponse(String(input));
+        return indexResponse(url);
     });
     try {
         const offline = await api.fetchPrompts();
-        assert.equal(offline.total, 6);
+        assert.equal(offline.total, 12);
         assert.equal(offline.incomplete, true);
 
         mode = "ok";
         api.retryPromptLibrary();
         const restored = await api.fetchPrompts();
-        assert.equal(restored.total, manifest.total + 6);
+        assert.equal(restored.total, manifest.total + 12);
         assert.equal(restored.incomplete, false);
     } finally {
         fetchMock.mock.restore();

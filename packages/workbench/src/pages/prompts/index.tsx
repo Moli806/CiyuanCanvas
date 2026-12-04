@@ -17,10 +17,16 @@ import { savePromptAssets } from "@workbench/services/prompt-assets";
 export default function PromptsPage() {
     const [titleKeyword, setTitleKeyword] = useState("");
     const [selectedCategory, setSelectedCategory] = useState(ALL_PROMPTS_OPTION);
+    const [selectedTags, setSelectedTags] = useState<string[]>([]);
     const [selectedPrompt, setSelectedPrompt] = useState<Prompt | null>(null);
     const copyText = useCopyText();
-    const { query, items: promptItems, categories: promptCategoryOptions, total: totalPrompts, incomplete, retryLibrary } = usePromptList({ keyword: titleKeyword, tags: [], category: selectedCategory });
+    const { query, items: promptItems, categories: promptCategoryOptions, tags: promptTagOptions, total: totalPrompts, incomplete, retryLibrary } = usePromptList({ keyword: titleKeyword, tags: selectedTags, category: selectedCategory });
     const action = usePromptAction();
+
+    const toggleTag = (tag: string) => {
+        if (tag === ALL_PROMPTS_OPTION) setSelectedTags([]);
+        else setSelectedTags((prev) => (prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]));
+    };
 
     useEffect(() => {
         if (query.isError) {
@@ -73,9 +79,10 @@ export default function PromptsPage() {
                         <h1 className="text-2xl font-semibold text-stone-950 dark:text-stone-100">提示词广场</h1>
                         <p className="mt-1 text-sm text-stone-500 dark:text-stone-400">{`当前共 ${totalPrompts} 条提示词`}</p>
                     </div>
-                    <div className="mt-6 min-w-0">
-                        <PromptSearch value={titleKeyword} onChange={setTitleKeyword} placeholder="搜索标题、内容、作者或标签" />
-                        <div className="mt-4"><FilterGroup label="分类" options={promptCategoryOptions} selected={[selectedCategory]} onChange={setSelectedCategory} /></div>
+                    <div className="mt-6 min-w-0 space-y-3">
+                        <PromptSearch value={titleKeyword} onChange={setTitleKeyword} placeholder="搜索标题、场景、风格或关键词（如：古装短剧、电商主图）" />
+                        <FilterGroup label="分类" options={promptCategoryOptions} selected={[selectedCategory]} onChange={(next) => { setSelectedCategory(next); setSelectedTags([]); }} />
+                        <FilterGroup label="标签" options={promptTagOptions} selected={selectedTags.length ? selectedTags : [ALL_PROMPTS_OPTION]} onChange={toggleTag} />
                         {incomplete ? <div role="alert" className="mt-3 flex items-center gap-2 text-sm text-stone-500 dark:text-stone-400"><span>部分提示词源加载失败</span><Button type="button" size="xs" variant="outline" onClick={retryLibrary}>重试</Button></div> : null}
                         {action.feedback}
                         <section className="min-w-0">
