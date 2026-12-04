@@ -55,6 +55,11 @@ export type CiyuanUser = {
     quota: number;
     used_quota: number;
     is_admin?: boolean;
+    real_name_verified?: boolean;
+    real_name_type?: string;
+    real_name_masked?: string;
+    company_name?: string;
+    real_name_verified_at?: number;
 };
 
 export type CiyuanCanvasStorage = {

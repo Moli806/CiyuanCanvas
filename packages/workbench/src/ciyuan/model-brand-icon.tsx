@@ -9,6 +9,7 @@ import HappyHorseMono from "@lobehub/icons/es/HappyHorse/components/Mono";
 import HunyuanColor from "@lobehub/icons/es/Hunyuan/components/Color";
 import KimiColor from "@lobehub/icons/es/Kimi/components/Color";
 import KlingColor from "@lobehub/icons/es/Kling/components/Color";
+import MidjourneyMono from "@lobehub/icons/es/Midjourney/components/Mono";
 import MinimaxColor from "@lobehub/icons/es/Minimax/components/Color";
 import MoonshotMono from "@lobehub/icons/es/Moonshot/components/Mono";
 import NanoBananaColor from "@lobehub/icons/es/NanoBanana/components/Color";
@@ -66,6 +67,8 @@ const ICONS: Record<string, BrandIcon> = {
     "Kimi.Color": KimiColor,
     Moonshot: MoonshotMono,
     "Moonshot.Color": MoonshotMono,
+    Midjourney: MidjourneyMono,
+    "Midjourney.Color": MidjourneyMono,
     XiaomiMiMo: XiaomiMiMoMono,
     "XiaomiMiMo.Color": XiaomiMiMoMono,
 };
