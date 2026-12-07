@@ -12,6 +12,7 @@ import { CiyuanCreateShortcuts } from "@workbench/ciyuan/create-shortcuts";
 import { getCiyuanModel, usesSourceVideoDuration } from "@workbench/ciyuan/catalog";
 import { resumeImageAttempts } from "@workbench/ciyuan/image-attempts";
 import { CiyuanPromptOptimizerDialog } from "@workbench/ciyuan/prompt-optimizer-dialog";
+import { isSameOriginUrl } from "@workbench/ciyuan/session";
 import { extractShowcasePrompt, type CiyuanShowcaseItem } from "@workbench/ciyuan/showcase";
 import { CiyuanShowcaseFeed } from "@workbench/ciyuan/showcase-feed";
 import { useWorkbenchModel } from "@workbench/ciyuan/use-workbench-model";
@@ -28,7 +29,7 @@ import { isRuntimeOptionKey, type RuntimeOptions } from "./create-runtime-config
 import { GenerationRecordDeletion, readGenerationRecords } from "@workbench/services/generation-records";
 import { storage } from "@workbench/services/storage/runtime";
 import { readImageBlob } from "@workbench/services/image-storage";
-import { readMediaBlob, uploadMediaFile } from "@workbench/services/file-storage";
+import { mediaBlobMetadata, readMediaBlob, uploadMediaFile } from "@workbench/services/file-storage";
 import { saveGeneratedAsset } from "@workbench/stores/use-asset-store";
 import { findGroupModel, modelOptionName, selectableModelsByCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { nanoid } from "nanoid";
@@ -98,7 +99,21 @@ export default function CreatePage() {
     const pageAbort = () => pageSignal.current.signal;
     const { references, setReferences, acceptReferences, addReferenceFiles, pasteReferenceImages, readReference } = useReferenceImages(undefined, { registerAssets: true });
     const { preview, open: openPreview } = useGroupedImagePreview();
-    useReferencePaste((files) => void addReferenceFiles(files, pageAbort()), () => void pasteReferenceImages(pageAbort()));
+    const addVideoReferenceFiles = (files: File[]) => {
+        if (!files.length) return;
+        if (type === "video" && videoLimits.images === 0) {
+            toast.warning("当前模型不支持上传图片，请上传视频。", workbenchMessageOptions.warning);
+            return;
+        }
+        void addReferenceFiles(files, pageAbort());
+    };
+    useReferencePaste(addVideoReferenceFiles, () => {
+        if (type === "video" && videoLimits.images === 0) {
+            toast.warning("当前模型不支持上传图片，请上传视频。", workbenchMessageOptions.warning);
+            return;
+        }
+        void pasteReferenceImages(pageAbort());
+    });
 
     const upsert = useCallback((log: CreateLog) => setLogs((items) => [log, ...items.filter((item) => item.id !== log.id)]), []);
     const update = useCallback((id: string, updater: (log: CreateLog) => CreateLog) => setLogs((items) => items.map((item) => item.id === id ? updater(item) : item)), []);
@@ -447,6 +462,7 @@ export default function CreatePage() {
         if (running || unavailableModel) return;
         const promptOptional = type === "video" && Boolean(videoSpec?.prompt_optional);
         if (!prompt.trim() && !promptOptional) return;
+        const effectivePrompt = promptOptional ? "" : prompt;
         if (type === "agent") {
             touched.current = true;
             const text = prompt;
@@ -455,7 +471,7 @@ export default function CreatePage() {
             void agent.send(activeSessionId, text, { references: sent });
             return;
         }
-        void runGeneration(type, prompt, clearComposer);
+        void runGeneration(type, effectivePrompt, clearComposer);
     };
 
     const autoRun = useRef(false);
@@ -522,6 +538,17 @@ export default function CreatePage() {
     };
 
     const downloadVideo = async (video: StoredOutputVideo) => {
+        if (!video.storageKey && video.url && isSameOriginUrl(video.url)) {
+            const extension = mime.getExtension(video.mimeType || "") || "mp4";
+            const link = document.createElement("a");
+            link.href = video.url;
+            link.download = `video-${video.id.slice(0, 8)}.${extension}`;
+            link.rel = "noopener";
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            return;
+        }
         const signal = pageAbort();
         try {
             const blob = await readMediaBlob(video.storageKey, video.url, { signal });
@@ -538,10 +565,70 @@ export default function CreatePage() {
         if (accepted) toast.success("已加入参考图", workbenchMessageOptions.success);
     };
 
-    const insertPickedAsset = async (payload: CanvasAssetInput) => {
-        if (payload.kind === "text") setPrompt(payload.content);
-        else if (payload.kind === "image") await acceptReferences([{ id: nanoid(), name: payload.title, type: payload.mimeType, dataUrl: payload.url, storageKey: payload.storageKey }], pageAbort(), "append");
-        else toast.warning("创作页只能使用文本或图片资产。", workbenchMessageOptions.warning);
+    const insertPickedAsset = async (payload: CanvasAssetInput, signal: AbortSignal) => {
+        if (payload.kind === "text") {
+            if (type === "video" && videoSpec?.prompt_optional) {
+                toast.warning("当前模型无需输入提示词，请上传或选择视频资产。", workbenchMessageOptions.warning);
+                return false;
+            }
+            setPrompt(payload.content);
+            return;
+        }
+        if (payload.kind === "image") {
+            if (type === "video" && videoLimits.images === 0) {
+                toast.warning("当前模型不支持上传图片，请上传或选择视频资产。", workbenchMessageOptions.warning);
+                return false;
+            }
+            await acceptReferences([{ id: nanoid(), name: payload.title, type: payload.mimeType, dataUrl: payload.url, storageKey: payload.storageKey }], pageAbort(), "append");
+            return;
+        }
+        if (payload.kind === "video") {
+            if (type !== "video" || videoLimits.videos <= 0) {
+                toast.warning("请先切换到支持参考视频的模型，再插入视频资产。", workbenchMessageOptions.warning);
+                return false;
+            }
+            if (videoReferences.length >= videoLimits.videos) {
+                toast.warning(`参考视频已达当前模型上限（${videoLimits.videos} 个）。`, workbenchMessageOptions.warning);
+                return false;
+            }
+            let previewUrl: string | undefined = payload.url;
+            let bytes: number | undefined = payload.bytes;
+            let width: number | undefined = payload.width;
+            let height: number | undefined = payload.height;
+            let durationMs: number | undefined = "durationMs" in payload && typeof payload.durationMs === "number" ? payload.durationMs : undefined;
+            if ((!previewUrl || !durationMs) && (payload.storageKey || payload.url)) {
+                const blob = await readMediaBlob(payload.storageKey, payload.url, { signal });
+                signal.throwIfAborted();
+                if (!previewUrl) previewUrl = URL.createObjectURL(blob);
+                bytes ||= blob.size;
+                if (!durationMs || !width || !height) {
+                    const meta = await mediaBlobMetadata(blob, signal).catch(() => ({} as { width?: number; height?: number; durationMs?: number }));
+                    width ||= meta.width;
+                    height ||= meta.height;
+                    durationMs ??= meta.durationMs;
+                }
+            }
+            const nextVideo: ReferenceVideo = {
+                id: nanoid(),
+                name: payload.title || "视频资产.mp4",
+                type: payload.mimeType || "video/mp4",
+                url: previewUrl,
+                storageKey: payload.storageKey,
+                bytes,
+                width,
+                height,
+                durationMs,
+            };
+            if (videoSpec && usesSourceVideoDuration(videoSpec) && durationMs) {
+                const minSec = Math.max(1, Math.round(videoSpec.min_seconds));
+                const sourceSeconds = Math.min(videoSpec.max_seconds, Math.max(minSec, Math.round(durationMs / 1000)));
+                updateCreateConfig("videoSeconds", String(sourceSeconds));
+            }
+            setVideoReferences((current) => [...current, nextVideo]);
+            return;
+        }
+        toast.warning("创作页暂不支持直接使用音频资产。", workbenchMessageOptions.warning);
+        return false;
     };
 
     const reuse = async (log: CreateLog) => {
@@ -655,7 +742,7 @@ export default function CreatePage() {
         updateConfig: updateCreateConfig,
         onSelectModel: selectModel,
         onGenerate: generate,
-        onAddFiles: (files: File[]) => void addReferenceFiles(files, pageAbort()),
+        onAddFiles: addVideoReferenceFiles,
         onAddVideoFiles: (files: File[]) => void addVideoFiles(files),
         onAddAudioFiles: (files: File[]) => void addAudioFiles(files),
         onRemoveReference: (id: string) => setReferences((items) => items.filter((item) => item.id !== id)),
@@ -712,14 +799,16 @@ export default function CreatePage() {
                     <div className="mx-auto flex w-full max-w-[1000px] flex-col items-center">
                         <h2 className="text-balance text-center text-3xl font-semibold tracking-tight sm:text-[38px]">{greeting()}，今天想要创作什么？</h2>
                         <div className="mt-7 w-full"><CreateComposer {...composerProps} inline /></div>
-                        <div className="mt-5 flex w-full flex-wrap items-center justify-center gap-2">
-                            {PRESET_PROMPTS.map((preset) => (
-                                <button key={preset} type="button" title="点击填入输入框" aria-label={`填入提示词：${preset}`} onClick={() => setPrompt(preset)}
-                                    className="rounded-full border border-border/70 bg-card px-3.5 py-1.5 text-xs text-muted-foreground shadow-xs transition-colors hover:border-foreground/20 hover:text-foreground sm:text-sm">
-                                    {preset}
-                                </button>
-                            ))}
-                        </div>
+                        {type === "video" && videoSpec?.prompt_optional ? null : (
+                            <div className="mt-5 flex w-full flex-wrap items-center justify-center gap-2">
+                                {PRESET_PROMPTS.map((preset) => (
+                                    <button key={preset} type="button" title="点击填入输入框" aria-label={`填入提示词：${preset}`} onClick={() => setPrompt(preset)}
+                                        className="rounded-full border border-border/70 bg-card px-3.5 py-1.5 text-xs text-muted-foreground shadow-xs transition-colors hover:border-foreground/20 hover:text-foreground sm:text-sm">
+                                        {preset}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                     </div>
                     <div className="mx-auto mt-8 w-full max-w-[1280px]">
                         <CiyuanCreateShortcuts />

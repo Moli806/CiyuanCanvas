@@ -4,13 +4,14 @@ import { toast } from "sonner";
 
 import { fetchCanvasImageResult, getCiyuanModel, imageTransport, usesSourceVideoDuration, type CiyuanVideoSpec } from "@workbench/ciyuan/catalog";
 import { beginImageAttempt, finishImageAttempt, resolveAttemptAssets } from "@workbench/ciyuan/image-attempts";
+import { useTaskProgressStore } from "@workbench/ciyuan/task-progress-store";
 import { useCiyuanStore } from "@workbench/ciyuan/store";
 import { notifyCreateSessionsChanged } from "@workbench/lib/create-sessions-events";
 import { models } from "@workbench/services/api/models/runtime";
 import { requestAudioGeneration } from "@workbench/services/api/audio";
 import { requestEdit, requestGeneration } from "@workbench/services/api/image";
 import { createVideoGenerationTask, isLocalVideoPending, isVideoTaskFailed, videoChannelFingerprint, waitForLocalVideo, waitForVideoGenerationTask } from "@workbench/services/api/video";
-import type { VideoGenerationResult, VideoGenerationTask } from "@workbench/services/api/models/types";
+import type { TaskProgressUpdate, VideoGenerationResult, VideoGenerationTask } from "@workbench/services/api/models/types";
 import { storage } from "@workbench/services/storage/runtime";
 import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
 import { registerMediaAsset } from "@workbench/stores/use-asset-store";
@@ -158,7 +159,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         else records.remove([log.id]);
     };
 
-    async function runImageLog(log: ImageLog, submit: ((slotId: string, requestId: string | undefined, signal: AbortSignal | undefined) => Promise<string>) | undefined, onStarted?: () => void) {
+    async function runImageLog(log: ImageLog, submit: ((slotId: string, requestId: string | undefined, signal: AbortSignal | undefined, onProgress?: (update: TaskProgressUpdate) => void) => Promise<string>) | undefined, onStarted?: () => void) {
         const signal = pageSignal.current.signal;
         startSession(log.sessionId || "");
         records.upsert(log);
@@ -179,12 +180,14 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             await Promise.allSettled(log.slots.map(async (slot) => {
                 if (slot.error || log.images.some((image) => image.id === slot.id)) return;
                 const started = performance.now();
+                const progressKey = `image:${log.id}:${slot.id}`;
+                const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
                 let outcome: ImageOutcome;
                 try {
                     const observation = log.tasks || slot.requestId ? signal : undefined;
                     observation?.throwIfAborted();
                     let url = submit
-                        ? await submit(slot.id, slot.requestId, observation)
+                        ? await submit(slot.id, slot.requestId, observation, onProgress)
                         : modelAssetUrl(((await models.tasks!.wait(slot.id, { signal, target: { page: "image", recordId: log.id } })).result as ModelAsset[])[0]);
                     if (slot.requestId && submit) {
                         const assets = await resolveAttemptAssets(slot.requestId, 1);
@@ -201,6 +204,8 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                         return;
                     }
                     outcome = { error: text };
+                } finally {
+                    useTaskProgressStore.getState().clearProgress(progressKey);
                 }
                 const durationMs = Date.now() - log.createdAt;
                 try {
@@ -353,11 +358,12 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         const log = buildImageLog(options.prompt, model, { ...activeConfig, count: String(count) }, options.references, options.sessionId, count, requestIds);
         options.onLog?.(log);
         if (models.tasks) log.tasks = log.slots.map((slot) => ({ taskId: slot.id }));
-        await runImageLog(log, async (slotId, requestId, signal) => {
+        await runImageLog(log, async (slotId, requestId, signal, onProgress) => {
             const requestOptions = {
                 ...(log.tasks ? { taskId: slotId, target: { page: "image" as const, recordId: log.id } } : {}),
                 ...(requestId ? { requestId } : {}),
                 ...(signal ? { signal } : {}),
+                ...(onProgress ? { onProgress } : {}),
             };
             const requestConfig = { ...activeConfig, model, count: "1" };
             const images = log.references.length
@@ -374,17 +380,19 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         activeVideoLogs.current.add(log.id);
         startSession(log.sessionId || "");
         let received = false;
+        const progressKey = `video:${log.id}`;
+        const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
         try {
             let delivery: VideoDelivery;
             try {
                 const result = immediate ?? (log.taskId
-                    ? await waitForLocalVideo(log.taskId, { signal, resume: !justSubmitted, target: { page: "video", recordId: log.id } })
+                    ? await waitForLocalVideo(log.taskId, { signal, resume: !justSubmitted, target: { page: "video", recordId: log.id }, onProgress })
                     : await waitForVideoGenerationTask(async () => {
                         await channelWrites.flush();
                         const next = buildVideoConfig({ ...useConfigStore.getState().config, ...log.config }, log.task!.model, log.videoReferences);
                         if (await videoChannelFingerprint(next, log.task!.model, log.generationId) !== log.task!.channelFingerprint) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
                         return next;
-                    }, log.task!, { signal }));
+                    }, log.task!, { signal, onProgress }));
                 savingVideoResults.add(log.id);
                 received = true;
                 delivery = makeVideoDelivery(log, { status: "success", video: await prepareVideoResult(log.generationId, result, log.createdAt) });
@@ -412,6 +420,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             toast.error("视频生成记录未能保存，请重新打开页面查看。", workbenchMessageOptions.error);
             return false;
         } finally {
+            useTaskProgressStore.getState().clearProgress(progressKey);
             activeVideoLogs.current.delete(log.id);
             if (received) savingVideoResults.delete(log.id);
             if (!signal.aborted) finishSession(log.sessionId || "");
@@ -464,14 +473,22 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             toast.error("首尾帧模式不支持参考视频或参考音频", workbenchMessageOptions.error);
             return;
         }
+        const minImages = spec.min_images ?? 0;
         const minVideos = spec.min_videos ?? (spec.prompt_optional ? 1 : 0);
-        if (options.references.length < (spec.min_images ?? 0) || videos.length < minVideos) {
-            toast.error(`${modelName} 至少需要 ${spec.min_images ?? 0} 张参考图和 ${minVideos} 个参考视频`, workbenchMessageOptions.error);
+        if (options.references.length < minImages || videos.length < minVideos) {
+            const requirement =
+                minImages > 0 && minVideos > 0
+                    ? `至少需要 ${minImages} 张参考图和 ${minVideos} 个参考视频`
+                    : minVideos > 0
+                      ? `至少需要上传 ${minVideos} 个源视频`
+                      : `至少需要 ${minImages} 张参考图`;
+            toast.error(`${modelName} ${requirement}`, workbenchMessageOptions.error);
             return;
         }
         if (generating.current) return;
+        const effectivePrompt = spec.prompt_optional ? "" : options.prompt;
         const requestConfig = buildVideoConfig({ ...activeConfig, size: activeConfig.videoSize }, model, videos);
-        const log = buildVideoLog(options.prompt, model, requestConfig, options.references, options.sessionId, videos, audios);
+        const log = buildVideoLog(effectivePrompt, model, requestConfig, options.references, options.sessionId, videos, audios);
         options.onLog?.(log);
         generating.current = true;
         startSession(log.sessionId || "");
@@ -488,7 +505,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             const fingerprint = taskId ? undefined : await videoChannelFingerprint(requestConfig, requestConfig.model, log.generationId);
             let task: VideoGenerationTask;
             try {
-                task = await createVideoGenerationTask(requestConfig, options.prompt, options.references, { signal, taskId, videos, audios, target: { page: "video", recordId: log.id } });
+                task = await createVideoGenerationTask(requestConfig, effectivePrompt, options.references, { signal, taskId, videos, audios, target: { page: "video", recordId: log.id } });
             } catch (error) {
                 if (signal?.aborted) return;
                 const pending = models.tasks && isLocalVideoPending(error);

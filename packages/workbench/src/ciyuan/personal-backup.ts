@@ -61,6 +61,7 @@ type Source = { url: string; storageKey: string; fallback: string };
 
 const ownerKey = "ciyuan-canvas-owner";
 const serverMedia = /^\/canvas-assets\/[a-f0-9]{32}\.(png|jpg|webp|gif|mp4|webm|mov|mp3|wav|m4a|ogg)$/;
+const taskArtifactPath = /^\/v1\/tasks\/[^/]+\/artifacts\/[^/]+\/content$/;
 const localKey = /^(image|video|audio|file|video-reference|audio-reference):[\w-]+$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const presetPaths = new Set<string>(Object.values(PRESET_ASSETS).map(({ url }) => url));
@@ -226,6 +227,23 @@ function sitePath(value: string) {
     }
 }
 
+function siteTaskArtifactTarget(value: string) {
+    if (!value) return "";
+    try {
+        const origin = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "https://ciyuanweb.cn";
+        const host = typeof window !== "undefined" && window.location?.hostname ? window.location.hostname : "ciyuanweb.cn";
+        const url = new URL(value, origin);
+        const ciyuan = ["ciyuanweb.cn", "www.ciyuanweb.cn"];
+        if (url.origin !== origin && !(ciyuan.includes(host) && ciyuan.includes(url.hostname) && url.protocol === "https:" && !url.port)) {
+            return "";
+        }
+        if (!taskArtifactPath.test(url.pathname) || !url.searchParams.get("access")?.trim()) return "";
+        return `${url.pathname}${url.search}`;
+    } catch {
+        return "";
+    }
+}
+
 async function readBlobFromStorage(key: string): Promise<Blob | null> {
     if (key.startsWith("image:")) return (await resolveImagesCollection().getItem<Blob>(key)) ?? null;
     return (await resolveMediaCollection().getItem<Blob>(key)) ?? null;
@@ -262,11 +280,13 @@ async function sourceBlob(source: Source, signal: AbortSignal) {
     for (const candidate of [source.url, source.fallback]) {
         if (blob?.size) break;
         const path = sitePath(candidate);
-        const url = serverMedia.test(path) ? path : /^(data:(image|video|audio)\/|blob:)/i.test(candidate) ? candidate : "";
+        const artifactTarget = siteTaskArtifactTarget(candidate);
+        const url = serverMedia.test(path) ? path : artifactTarget || (/^(data:(image|video|audio)\/|blob:)/i.test(candidate) ? candidate : "");
         if (!url) continue;
         signal.throwIfAborted();
+        const isServerFetch = serverMedia.test(path) || Boolean(artifactTarget);
         const response = await fetch(url, { credentials: "omit", redirect: "error", signal }).catch((error) => {
-            if (signal.aborted || serverMedia.test(path)) throw error;
+            if (signal.aborted || isServerFetch) throw error;
             return null;
         });
         if (!response || response.status === 404 || response.status === 410) continue;

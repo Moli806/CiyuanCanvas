@@ -121,7 +121,7 @@ export function CiyuanVideoSettingsPanel({
                 ) : (
                     <SettingGroup title="比例" color={theme.node.muted}>
                         <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
-                            按参考图比例或模型默认比例生成
+                            {spec.max_images === 0 && isSourceDuration ? "保持源视频原始比例" : "按参考图比例或模型默认比例生成"}
                         </div>
                     </SettingGroup>
                 )
@@ -164,15 +164,17 @@ export function CiyuanVideoSettingsPanel({
                     </div>
                 )}
             </SettingGroup>
-            <SettingGroup title="模式" color={theme.node.muted}>
-                <div className={modeItems.length > 1 ? "grid grid-cols-2 gap-2.5" : "grid grid-cols-1 gap-2.5"}>
-                    {modeItems.map((item) => (
-                        <OptionPill key={item.value} selected={videoMode === item.value} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
-                            {item.label}
-                        </OptionPill>
-                    ))}
-                </div>
-            </SettingGroup>
+            {spec && !spec.frames && spec.prompt_optional ? null : (
+                <SettingGroup title="模式" color={theme.node.muted}>
+                    <div className={modeItems.length > 1 ? "grid grid-cols-2 gap-2.5" : "grid grid-cols-1 gap-2.5"}>
+                        {modeItems.map((item) => (
+                            <OptionPill key={item.value} selected={videoMode === item.value} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
+                                {item.label}
+                            </OptionPill>
+                        ))}
+                    </div>
+                </SettingGroup>
+            )}
         </div>
     );
 }

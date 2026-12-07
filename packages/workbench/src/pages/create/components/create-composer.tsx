@@ -204,13 +204,22 @@ export function CreateComposer({
 
     const framesMissing = Boolean(type === "video" && framesMode && references.length !== 2);
     const omniReferenceMissing = Boolean(type === "video" && videoSpec?.requires_all_refs && (!references.length || !videoReferences.length || !audioReferences.length));
+    const minImagesRequired = videoSpec?.min_images ?? 0;
     const minVideosRequired = videoSpec ? (videoSpec.min_videos ?? (videoSpec.prompt_optional ? 1 : 0)) : 0;
     const requiredVideoRefsMissing = Boolean(
-        type === "video" && videoSpec && (references.length < (videoSpec.min_images ?? 0) || videoReferences.length < minVideosRequired),
+        type === "video" && videoSpec && (references.length < minImagesRequired || videoReferences.length < minVideosRequired),
     );
     const editUnsupportedConflict = Boolean(type === "image" && !supportsImageEdit && references.length > 0);
     const specBlocked = Boolean(type === "video" && videoSpec?.spec_required);
-    const promptRequired = !(type === "video" && videoSpec?.prompt_optional);
+    const hideVideoPrompt = Boolean(type === "video" && videoSpec?.prompt_optional);
+    const promptRequired = !hideVideoPrompt;
+
+    const missingVideoRefHint =
+        minImagesRequired > 0 && minVideosRequired > 0
+            ? `当前模型至少需要 ${minImagesRequired} 张参考图和 ${minVideosRequired} 个参考视频。`
+            : minVideosRequired > 0
+              ? `当前模型需要上传至少 ${minVideosRequired} 个源视频。`
+              : `当前模型至少需要 ${minImagesRequired} 张参考图。`;
 
     const validationHint = unavailableModel
         ? `当前账号无法使用模型「${unavailableModel}」，请先重新选择其他模型后再生成。`
@@ -223,7 +232,7 @@ export function CreateComposer({
               : framesMissing
                 ? "首尾帧模式需要上传正好 2 张参考图（首帧和尾帧）。"
                 : requiredVideoRefsMissing
-                  ? `当前模型至少需要 ${videoSpec?.min_images ?? 0} 张参考图和 ${minVideosRequired} 个参考视频。`
+                  ? missingVideoRefHint
                   : "";
 
     const disabled =
@@ -251,7 +260,7 @@ export function CreateComposer({
                             videoResolutionLabel(config.vquality),
                             videoSpec?.aspect_ratios?.length ? videoSizeLabel(config.videoSize) : "",
                             usesSourceVideoDuration(videoSpec) ? "按源视频时长" : videoSecondsLabel(billedSeconds ? String(billedSeconds) : config.videoSeconds),
-                            videoModeLabel(videoSpec && !videoSpec.frames ? "reference" : config.videoMode),
+                            videoSpec && !videoSpec.frames && videoSpec.prompt_optional ? "" : videoModeLabel(videoSpec && !videoSpec.frames ? "reference" : config.videoMode),
                         ]
                             .filter(Boolean)
                             .join(" · ")
@@ -277,7 +286,10 @@ export function CreateComposer({
                             const images = dropped.filter((file) => file.type.startsWith("image/"));
                             const videos = dropped.filter((file) => file.type.startsWith("video/"));
                             const audios = dropped.filter((file) => file.type.startsWith("audio/"));
-                            if (images.length && canAddImages) onAddFiles(images);
+                            if (images.length) {
+                                if (canAddImages) onAddFiles(images);
+                                else if (type === "video" && videoLimits.images === 0) onAddFiles(images);
+                            }
                             if (videos.length && canAddVideos) onAddVideoFiles?.(videos);
                             if (audios.length && canAddAudios) onAddAudioFiles?.(audios);
                         }}
@@ -392,23 +404,29 @@ export function CreateComposer({
                         ))}
                     </div>
                 ) : null}
-                <CreationPromptEditor
-                    value={prompt}
-                    references={references}
-                    placeholder={
-                        type === "agent"
-                            ? "描述你想完成的任务，Agent 会先给出生成卡片，确认后再生成…"
-                            : type === "image"
-                              ? "描述画面主体、风格、构图、光线和用途，输入 @ 引用参考图…"
-                              : type === "video"
-                                ? videoSpec?.prompt_optional
-                                    ? "当前模型可选填写提示词，上传参考视频后可直接生成…"
-                                    : "描述镜头运动、主体动作、场景氛围和画面风格，输入 @ 引用参考图…"
-                                : "描述要生成的声音内容、语气和用途，例如温暖自然的中文旁白…"
-                    }
-                    onChange={onPromptChange}
-                    onSubmit={disabled ? () => undefined : onGenerate}
-                />
+                {hideVideoPrompt ? (
+                    <div className="px-1 py-2 text-sm text-muted-foreground">
+                        {videoLimits.images === 0
+                            ? "请上传 1 个源视频并选择输出清晰度，无需输入提示词。"
+                            : "请上传参考图和源视频并选择参数，无需输入提示词。"}
+                    </div>
+                ) : (
+                    <CreationPromptEditor
+                        value={prompt}
+                        references={references}
+                        placeholder={
+                            type === "agent"
+                                ? "描述你想完成的任务，Agent 会先给出生成卡片，确认后再生成…"
+                                : type === "image"
+                                  ? "描述画面主体、风格、构图、光线和用途，输入 @ 引用参考图…"
+                                  : type === "video"
+                                    ? "描述镜头运动、主体动作、场景氛围和画面风格，输入 @ 引用参考图…"
+                                    : "描述要生成的声音内容、语气和用途，例如温暖自然的中文旁白…"
+                        }
+                        onChange={onPromptChange}
+                        onSubmit={disabled ? () => undefined : onGenerate}
+                    />
+                )}
                 {validationHint ? (
                     <div role="status" className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700 dark:text-amber-300">
                         <AlertTriangle className="size-3.5 shrink-0" />
@@ -497,7 +515,7 @@ export function CreateComposer({
                     </Popover>}
                     <TooltipProvider>
                         {showPromptOptimizer ? <ComposerTool label="AI 生成提示词" icon={<Sparkles className="size-4" />} onClick={onOpenPromptOptimizer!} /> : null}
-                        <ComposerTool label="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPrompts} />
+                        {hideVideoPrompt ? null : <ComposerTool label="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPrompts} />}
                         <ComposerTool label="我的资产" icon={<FolderPlus className="size-4" />} onClick={onOpenAssets} />
                     </TooltipProvider>
                     <Button type="button" size="icon" className="ml-auto shrink-0 rounded-full" disabled={running ? !onStop : disabled} aria-busy={running} onClick={running && onStop ? onStop : onGenerate}>

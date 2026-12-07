@@ -5,17 +5,27 @@ import type { CanvasNodeContentProps } from "@infinite-canvas/plugin-sdk";
 import { nodeRetry } from "@infinite-canvas/plugin-sdk/builtin";
 import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
+import { formatTaskProgressLabel, useTaskProgressStore } from "@workbench/ciyuan/task-progress-store";
 import { MediaPlayer } from "@workbench/components/media-player";
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
 
 export function MediaContent({ ctx }: CanvasNodeContentProps) {
     const { node, theme } = ctx;
-    if (node.metadata?.status === "loading") return (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
-            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.2em]">生成中</span>
-        </div>
-    );
+    const progressEntry = useTaskProgressStore((state) => (node.metadata?.status === "loading" ? state.entries[`node:${node.id}`] : undefined));
+    if (node.metadata?.status === "loading") {
+        const { text, percent, indeterminate } = formatTaskProgressLabel(progressEntry, { compact: true });
+        return (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-4" style={{ color: theme.node.activeStroke }}>
+                <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+                <span className="text-[11px] font-medium tabular-nums tracking-[0.08em]">{text}</span>
+                {!indeterminate && typeof percent === "number" ? (
+                    <div className="h-1 w-28 max-w-[75%] overflow-hidden rounded-full" style={{ background: theme.node.stroke }} aria-hidden="true">
+                        <div className="h-full rounded-full transition-[width] duration-500 ease-out" style={{ width: `${Math.max(4, percent)}%`, background: theme.node.activeStroke }} />
+                    </div>
+                ) : null}
+            </div>
+        );
+    }
     if (node.metadata?.status === "error") return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
             <div className="text-xs leading-5 text-red-300">{node.metadata.errorDetails || "生成失败"}</div>

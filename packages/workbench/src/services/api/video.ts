@@ -39,6 +39,9 @@ export async function waitForVideoGenerationTask(config: AiConfig | (() => Promi
             error.name = "VideoTaskFailed";
             throw error;
         }
+        if (state.progress !== undefined || state.phase !== undefined) {
+            options?.onProgress?.({ progress: state.progress, phase: state.phase });
+        }
         if (Date.now() >= deadline) break;
         await delay(2500, options?.signal);
     }
@@ -93,6 +96,18 @@ export async function resolveGeneratedVideo(result: VideoGenerationResult, signa
     signal?.throwIfAborted();
     if (result.blob) return { input: result.blob };
     if (result.url) {
+        if (result.streamable) {
+            return {
+                external: {
+                    url: result.url,
+                    bytes: result.bytes ?? 0,
+                    mimeType: result.mimeType || "video/mp4",
+                    width: result.width,
+                    height: result.height,
+                    durationMs: result.durationMs,
+                },
+            };
+        }
         if (!/^https?:\/\//i.test(result.url) || !URL.canParse(result.url)) return { input: result.url };
         try {
             return { input: await readMediaBlob(undefined, result.url, { signal }) };

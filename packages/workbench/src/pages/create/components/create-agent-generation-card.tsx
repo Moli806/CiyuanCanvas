@@ -5,6 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 import { CiyuanImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@workbench/ciyuan/image-settings-panel";
 import { CiyuanModelPicker } from "@workbench/ciyuan/model-picker";
+import { formatTaskProgressLabel, useTaskProgressStore } from "@workbench/ciyuan/task-progress-store";
 import { CiyuanVideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbench/ciyuan/video-settings-panel";
 import { AudioSettingsPanel } from "@workbench/components/audio-settings-panel";
 import { ImageThumbnail } from "@workbench/components/image-thumbnail";
@@ -101,6 +102,11 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
     // 有生成记录时以记录状态为准，避免旧会话快照把已生成的卡片显示成「失败」或一直「生成中」。
     const displayStatus = log ? (log.status === "success" ? "done" : log.status === "failed" || log.status === "interrupted" ? "failed" : "generating") : item.status;
     const status = statusMeta[displayStatus];
+    const progressKey = displayStatus === "generating" && log
+        ? (log.kind === "video" ? `video:${log.id}` : log.kind === "image" && log.slots[0]?.id ? `image:${log.id}:${log.slots[0].id}` : "")
+        : "";
+    const progressEntry = useTaskProgressStore((state) => (progressKey ? state.entries[progressKey] : undefined));
+    const statusLabel = displayStatus === "generating" && progressEntry ? formatTaskProgressLabel(progressEntry, { compact: true }).text : status.label;
     const compact = Boolean(log) || item.status === "rejected";
     const StatusIcon = status.icon;
     const Icon = meta.icon;
@@ -116,9 +122,9 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
                     <span className="truncate text-sm font-medium">{meta.label}</span>
                     <span className="shrink-0 text-xs text-muted-foreground">由 Agent 发起</span>
                 </div>
-                <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-5 ${status.className}`}>
+                <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-5 tabular-nums ${status.className}`}>
                     <StatusIcon className={`size-3${status.spin ? " animate-spin" : ""}`} aria-hidden="true" />
-                    {status.label}
+                    {statusLabel}
                 </span>
             </div>
             <div className={compact ? "space-y-2 p-3" : "space-y-3 p-3"}>

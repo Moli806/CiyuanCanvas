@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Settings2 } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 
+import { getCiyuanModel, usesSourceVideoDuration } from "@workbench/ciyuan/catalog";
 import { CiyuanPriceEstimate } from "@workbench/ciyuan/price-estimate";
 import { CiyuanVideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbench/ciyuan/video-settings-panel";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
@@ -47,14 +48,25 @@ export function CanvasVideoSettingsPopover({ config, hasReferenceVideo, onConfig
 
     const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} hasReferenceVideo={hasReferenceVideo} onConfigChange={onConfigChange} /> : null;
 
+    const videoSpec = getCiyuanModel(modelOptionName(config.model))?.video;
+    const hideExtraSummary = Boolean(videoSpec && !videoSpec.frames && videoSpec.prompt_optional);
+    const triggerSummary = hideExtraSummary
+        ? [videoResolutionLabel(config.vquality), usesSourceVideoDuration(videoSpec) ? "按源视频时长" : videoSecondsLabel(config.videoSeconds)].filter(Boolean).join(" · ")
+        : [
+              videoResolutionLabel(config.vquality),
+              videoSizeLabel(config.videoSize),
+              usesSourceVideoDuration(videoSpec) ? "按源视频时长" : videoSecondsLabel(config.videoSeconds),
+              videoModeLabel(config.videoMode),
+          ]
+              .filter(Boolean)
+              .join(" · ");
+
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
                 <Button type="button" size="sm" variant="ghost" aria-expanded={open} className={buttonClassName || "h-8 max-w-[220px] justify-start rounded-full px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} onClick={() => setOpen((current) => !current)}>
                     <Settings2 className="size-3.5" />
-                    <span className="truncate">
-                        {videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.videoSize)} · {videoSecondsLabel(config.videoSeconds)} · {videoModeLabel(config.videoMode)}
-                    </span>
+                    <span className="truncate">{triggerSummary}</span>
                 </Button>
             </span>
             {panel}

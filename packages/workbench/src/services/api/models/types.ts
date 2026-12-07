@@ -2,7 +2,12 @@ import type { ModelTask, ModelTaskTarget } from "@infinite-canvas/shared/model-h
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { AudioModelRequest, ImageModelRequest, ModelExecutionConfig, ModelTextEvent, TextAgentProtocol, TextModelRequest, VideoModelRequest, VideoTaskIdentity, VideoTaskQuery } from "@infinite-canvas/shared/model-execution";
 
-export type ModelRequestOptions = { signal?: AbortSignal; taskId?: string; requestId?: string; target?: ModelTaskTarget; beforeSubmit?: () => Promise<void>; onTaskSubmission?: (receipt: Promise<ModelTask>) => void; onTerminal?: () => void; onUpstream?: (entry: ModelCallUpstream) => void };
+export type TaskProgressPhase = "queued" | "running" | "downloading";
+export type TaskProgressUpdate = {
+    progress?: number;
+    phase?: TaskProgressPhase;
+};
+export type ModelRequestOptions = { signal?: AbortSignal; taskId?: string; requestId?: string; target?: ModelTaskTarget; beforeSubmit?: () => Promise<void>; onTaskSubmission?: (receipt: Promise<ModelTask>) => void; onTerminal?: () => void; onUpstream?: (entry: ModelCallUpstream) => void; onProgress?: (update: TaskProgressUpdate) => void };
 type ModelTaskWaitOptions = {
     signal?: AbortSignal;
     onText?: (text: string, snapshot: ModelTask) => void;
@@ -10,10 +15,19 @@ type ModelTaskWaitOptions = {
     target?: ModelTaskTarget;
     onTerminalFailure?: (snapshot: ModelTask) => void;
 };
-export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string };
+export type VideoGenerationResult = {
+    blob?: Blob;
+    url?: string;
+    mimeType?: string;
+    streamable?: boolean;
+    bytes?: number;
+    width?: number;
+    height?: number;
+    durationMs?: number;
+};
 export type VideoGenerationTask = VideoTaskIdentity & { result?: VideoGenerationResult };
 export type VideoTaskSubmission = { id: string } | { result: VideoGenerationResult };
-export type VideoGenerationTaskState = { status: "pending" } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
+export type VideoGenerationTaskState = { status: "pending"; progress?: number; phase?: TaskProgressPhase } | { status: "completed"; result: VideoGenerationResult } | { status: "failed"; error: string };
 
 /**
  * 页面使用的模型执行接口。取消信号、回调和媒体对象由各实现处理。

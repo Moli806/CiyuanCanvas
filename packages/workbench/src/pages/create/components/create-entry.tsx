@@ -8,7 +8,9 @@ import { MediaPlayer } from "@workbench/components/media-player";
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/lib/audio-generation";
 import { formatBytes, formatDuration } from "@workbench/lib/image-utils";
 import { hasUnverifiedVideoTask } from "@workbench/services/generation-records";
+import { getCiyuanModel } from "@workbench/ciyuan/catalog";
 import { imageQualityLabel, imageSizeLabel } from "@workbench/ciyuan/image-settings-panel";
+import { formatTaskProgressLabel, useTaskProgressStore } from "@workbench/ciyuan/task-progress-store";
 import { videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbench/ciyuan/video-settings-panel";
 import { Shimmer } from "@workbench/components/ai-elements/shimmer";
 import { modelOptionName } from "@workbench/stores/use-config-store";
@@ -52,7 +54,7 @@ export function CreateEntry({ log, actions, hidePrompt = false }: { log: CreateL
                 <div className="flex min-w-0 items-center gap-x-2 overflow-hidden whitespace-nowrap text-[11px] text-muted-foreground">
                     {entrySummary(log).map((value) => <span key={value} className="truncate">{value}</span>)}
                 </div>
-                <Button variant="ghost" size="xs" className="shrink-0" onClick={() => actions.onReuse(log)}><RotateCcw data-icon="inline-start" />复用提示词</Button>
+                <Button variant="ghost" size="xs" className="shrink-0" onClick={() => actions.onReuse(log)}><RotateCcw data-icon="inline-start" />{log.prompt ? "复用提示词" : "复用设置"}</Button>
             </div>
             <CreateEntryResults log={log} actions={actions} />
         </article>
@@ -80,7 +82,7 @@ function ImageResults({ log, actions }: { log: ImageLog; actions: CreateEntryAct
                         if (image) return <ImageResult key={slot.id} log={log} image={image} index={index} actions={actions} />;
                         if (slot.error) return <ResultMessage key={slot.id} tone="error" text={slot.error} />;
                         if (log.status === "interrupted") return <ResultMessage key={slot.id} tone="error" text="页面已重新打开，无法确认这张图片的结果。" />;
-                        return <PendingResult key={slot.id} kind="image" />;
+                        return <PendingResult key={slot.id} kind="image" progressKey={`image:${log.id}:${slot.id}`} />;
                     })}
                 </div>
             </div>
@@ -118,7 +120,7 @@ function ImageResult({ log, image, index, actions }: { log: ImageLog; image: Sto
 function VideoResults({ log, actions }: { log: VideoLog; actions: CreateEntryActions }) {
     if (log.video) return <VideoResult log={log} video={log.video} actions={actions} />;
     if (hasUnverifiedVideoTask(log)) return <div className="max-w-[480px] rounded-xl border p-4 text-sm text-muted-foreground">无法核实这项视频任务的原连接。请到提交时的渠道查看任务结果。</div>;
-    if (log.status === "pending" && !log.error) return <div className="max-w-[480px]"><PendingResult kind="video" /></div>;
+    if (log.status === "pending" && !log.error) return <div className="max-w-[480px]"><PendingResult kind="video" progressKey={`video:${log.id}`} /></div>;
     if (log.status === "pending" || (log.status === "interrupted" && Boolean(log.task))) {
         return (
             <div className="max-w-[480px]">
@@ -141,11 +143,16 @@ function VideoResults({ log, actions }: { log: VideoLog; actions: CreateEntryAct
 
 function VideoResult({ log, video, actions }: { log: VideoLog; video: StoredOutputVideo; actions: CreateEntryActions }) {
     const [saving, setSaving] = useState(false);
+    const metaParts = [
+        video.width > 0 && video.height > 0 ? `${video.width} × ${video.height}` : "",
+        video.bytes > 0 ? formatBytes(video.bytes) : "",
+        video.durationMs > 0 ? formatDuration(video.durationMs) : "",
+    ].filter(Boolean);
     return (
         <div className="max-w-[480px] overflow-hidden rounded-xl border bg-background">
             <MediaPlayer source={{ kind: "video", storageKey: video.storageKey, url: video.url, signal: actions.signal }} className="aspect-video w-full bg-black object-contain" />
             <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2.5">
-                <p className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground">{`${video.width} × ${video.height} · ${formatBytes(video.bytes)} · ${formatDuration(video.durationMs)}`}</p>
+                <p className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground">{metaParts.join(" · ") || "视频已生成"}</p>
                 <div className="flex shrink-0 gap-1">
                     <ResultButton label="加入资产" busy={saving} icon={<FolderPlus className="size-3.5" />} onClick={async () => {
                         setSaving(true);
@@ -191,10 +198,21 @@ function ResultButton({ label, icon, busy, onClick }: { label: string; icon: Rea
     return <Button variant="outline" size="xs" className="min-w-0 text-[11px]" aria-busy={busy} onClick={onClick}>{busy ? <LoaderCircle className="size-3.5 animate-spin" /> : icon}<span className="truncate">{label}</span></Button>;
 }
 
-function PendingResult({ kind }: { kind: "image" | "video" | "audio" }) {
+function PendingResult({ kind, progressKey }: { kind: "image" | "video" | "audio"; progressKey?: string }) {
+    const entry = useTaskProgressStore((state) => (progressKey ? state.entries[progressKey] : undefined));
+    const { text, percent, indeterminate } = formatTaskProgressLabel(entry);
     return (
-        <div className={cn("grid place-items-center rounded-xl border border-dashed bg-muted/50 text-sm text-muted-foreground", kind === "image" ? "aspect-square" : kind === "video" ? "aspect-video" : "h-24")}>
-            <Shimmer className="text-sm">正在生成…</Shimmer>
+        <div className={cn("flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed bg-muted/50 px-4 text-sm text-muted-foreground", kind === "image" ? "aspect-square" : kind === "video" ? "aspect-video" : "h-24")}>
+            <Shimmer className="text-sm tabular-nums">{text}</Shimmer>
+            {kind === "audio" ? null : (
+                <div className="h-1.5 w-40 max-w-[80%] overflow-hidden rounded-full bg-foreground/10" aria-hidden="true">
+                    {!indeterminate && typeof percent === "number" ? (
+                        <div className="h-full rounded-full bg-foreground/70 transition-[width] duration-500 ease-out" style={{ width: `${Math.max(4, percent)}%` }} />
+                    ) : (
+                        <div className="h-full w-1/3 animate-pulse rounded-full bg-foreground/30" />
+                    )}
+                </div>
+            )}
         </div>
     );
 }
@@ -216,11 +234,13 @@ function entrySummary(log: CreateLog) {
         imageSizeLabel(log.config.size),
         `${log.imageCount} 张`,
     ].filter(Boolean);
+    const videoModel = modelOptionName(log.config.videoModel || log.model);
+    const videoSpec = getCiyuanModel(videoModel)?.video;
     return [
-        modelOptionName(log.config.videoModel || log.model),
+        videoModel,
         videoResolutionLabel(log.config.vquality),
-        videoSizeLabel(log.config.size),
+        log.config.size && (!videoSpec?.prompt_optional || Boolean(videoSpec?.aspect_ratios?.length)) ? videoSizeLabel(log.config.size) : "",
         videoSecondsLabel(log.config.videoSeconds),
-        log.config.videoGenerateAudio === "true" ? "有声" : "",
+        !videoSpec?.prompt_optional && log.config.videoGenerateAudio === "true" ? "有声" : "",
     ].filter(Boolean);
 }

@@ -6,8 +6,9 @@ import { inferMediaRatio, inferMediaScale, inferVideoRatio } from "@workbench/li
 import { readMediaBlob, mediaBlobMetadata } from "@workbench/services/file-storage";
 import { blobToDataUrl, imageToDataUrl, readImageBlob } from "@workbench/services/image-storage";
 import { observeModels } from "@workbench/services/api/models/observe";
-import type { ModelAdapter, ModelRequestOptions, VideoGenerationTaskState, VideoTaskSubmission } from "@workbench/services/api/models/types";
+import type { ModelAdapter, ModelRequestOptions, TaskProgressPhase, TaskProgressUpdate, VideoGenerationTaskState, VideoTaskSubmission } from "@workbench/services/api/models/types";
 import { getCiyuanModel, imageTransport, uploadCanvasAsset, usesSourceVideoDuration } from "./catalog";
+import { parseTaskProgress } from "./task-progress-store";
 import { beginImageAttempt, finishImageAttempt, resolveAttemptAssets } from "./image-attempts";
 import { CiyuanUnauthorizedError, ciyuanSessionFetch, readApiMessage, resolveCiyuanRequestTarget, sessionRequest } from "./session";
 
@@ -139,6 +140,142 @@ async function ciyuanGetBlob(path: string, signal?: AbortSignal): Promise<Blob> 
     return blob;
 }
 
+const TASK_ARTIFACT_PATH_RE = /^\/v1\/tasks\/[^/]+\/artifacts\/[^/]+\/content$/;
+const VIDEO_HEAD_TIMEOUT_MS = 1500;
+const VIDEO_META_TIMEOUT_MS = 2000;
+
+export function normalizeTaskArtifactUrl(raw: string): string | null {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (!trimmed) return null;
+    const currentOrigin =
+        (typeof window !== "undefined" && window.location?.origin) ||
+        (typeof globalThis !== "undefined" && typeof (globalThis as { location?: { origin?: string } }).location?.origin === "string"
+            ? (globalThis as { location: { origin: string } }).location.origin
+            : "");
+    const baseOrigin = currentOrigin || "https://ciyuan.local";
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed, baseOrigin);
+    } catch {
+        return null;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (!TASK_ARTIFACT_PATH_RE.test(parsed.pathname)) return null;
+    if (!parsed.searchParams.get("access")?.trim()) return null;
+    if (currentOrigin) {
+        return `${currentOrigin}${parsed.pathname}${parsed.search}`;
+    }
+    return parsed.href;
+}
+
+type DashboardTaskArtifactItem = {
+    key?: unknown;
+    type?: unknown;
+    mime_type?: unknown;
+    content_url?: unknown;
+};
+
+async function fetchTaskVideoArtifact(taskId: string, signal?: AbortSignal): Promise<{ url: string; mimeType?: string } | null> {
+    const response = await sessionRequest(`/api/task/${encodeURIComponent(taskId)}/artifacts`, {
+        method: "GET",
+        cache: "no-store",
+        signal,
+    });
+    if (response.status === 401 || response.status === 403) throw new CiyuanUnauthorizedError();
+    if (!response.ok) return null;
+    const payload = (await response.json().catch(() => null)) as {
+        success?: boolean;
+        data?: { artifacts?: DashboardTaskArtifactItem[]; legacy_content_url?: unknown };
+    } | null;
+    if (!payload?.success || !payload.data) return null;
+    const artifacts = Array.isArray(payload.data.artifacts) ? payload.data.artifacts : [];
+    for (const item of artifacts) {
+        if (item?.type !== "video") continue;
+        const url = normalizeTaskArtifactUrl(typeof item.content_url === "string" ? item.content_url : "");
+        if (!url) continue;
+        const mimeType = typeof item.mime_type === "string" && item.mime_type.trim() ? item.mime_type.trim() : undefined;
+        return { url, mimeType };
+    }
+    const legacyUrl = normalizeTaskArtifactUrl(typeof payload.data.legacy_content_url === "string" ? payload.data.legacy_content_url : "");
+    return legacyUrl ? { url: legacyUrl } : null;
+}
+
+function mergeAbortSignals(parent: AbortSignal | undefined, timeoutMs: number) {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort(parent?.reason);
+    if (parent) {
+        if (parent.aborted) controller.abort(parent.reason);
+        else parent.addEventListener("abort", onParentAbort, { once: true });
+    }
+    const timer = setTimeout(() => controller.abort(new DOMException("Timeout", "AbortError")), timeoutMs);
+    return {
+        signal: controller.signal,
+        cleanup: () => {
+            clearTimeout(timer);
+            parent?.removeEventListener("abort", onParentAbort);
+        },
+    };
+}
+
+async function probeVideoHead(url: string, parentSignal?: AbortSignal): Promise<{ bytes?: number; mimeType?: string }> {
+    const { signal, cleanup } = mergeAbortSignals(parentSignal, VIDEO_HEAD_TIMEOUT_MS);
+    try {
+        const response = await fetch(url, { method: "HEAD", credentials: "omit", signal });
+        if (!response.ok) return {};
+        const lengthRaw = Number(response.headers.get("content-length"));
+        const bytes = Number.isInteger(lengthRaw) && lengthRaw > 0 ? lengthRaw : undefined;
+        const rawType = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        const mimeType = rawType && !rawType.includes("json") && rawType !== "application/octet-stream" ? rawType : undefined;
+        return { bytes, mimeType };
+    } catch {
+        return {};
+    } finally {
+        cleanup();
+    }
+}
+
+async function probeVideoDimensions(url: string, parentSignal?: AbortSignal): Promise<{ width?: number; height?: number; durationMs?: number }> {
+    if (typeof document === "undefined") return {};
+    return new Promise((resolve) => {
+        const video = document.createElement("video");
+        let settled = false;
+        const finish = (meta: { width?: number; height?: number; durationMs?: number } = {}) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            parentSignal?.removeEventListener("abort", onAbort);
+            video.onloadedmetadata = video.onerror = null;
+            video.removeAttribute("src");
+            video.load();
+            resolve(meta);
+        };
+        const onAbort = () => finish();
+        const timer = setTimeout(() => finish(), VIDEO_META_TIMEOUT_MS);
+        parentSignal?.addEventListener("abort", onAbort, { once: true });
+        if (parentSignal?.aborted) {
+            finish();
+            return;
+        }
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        video.onloadedmetadata = () => {
+            const width = video.videoWidth > 0 ? video.videoWidth : undefined;
+            const height = video.videoHeight > 0 ? video.videoHeight : undefined;
+            const durationMs = Number.isFinite(video.duration) && video.duration > 0 ? Math.round(video.duration * 1000) : undefined;
+            finish({ width, height, durationMs });
+        };
+        video.onerror = () => finish();
+        video.src = url;
+    });
+}
+
+async function probeStreamableVideo(url: string, signal?: AbortSignal): Promise<{ bytes?: number; mimeType?: string; width?: number; height?: number; durationMs?: number }> {
+    const [head, dims] = await Promise.all([probeVideoHead(url, signal), probeVideoDimensions(url, signal)]);
+    signal?.throwIfAborted();
+    return { ...head, ...dims };
+}
+
 function delay(ms: number, signal?: AbortSignal) {
     return new Promise<void>((resolve, reject) => {
         if (signal?.aborted) {
@@ -157,13 +294,18 @@ function delay(ms: number, signal?: AbortSignal) {
     });
 }
 
-async function waitCiyuanTask(taskId: string, signal?: AbortSignal) {
+async function waitCiyuanTask(taskId: string, signal?: AbortSignal, onProgress?: (update: TaskProgressUpdate) => void) {
     const deadline = Date.now() + 20 * 60 * 1000;
     for (;;) {
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-        const state = await ciyuanGet<{ state?: string; error?: string }>(`/media/status/${encodeURIComponent(taskId)}`, signal);
+        const state = await ciyuanGet<{ state?: string; progress?: number | string; error?: string }>(`/media/status/${encodeURIComponent(taskId)}`, signal);
         if (state.state === "failed") throw new Error(state.error || "图片生成失败");
-        if (state.state === "success") return;
+        if (state.state === "success") {
+            onProgress?.({ progress: 100, phase: "downloading" });
+            return;
+        }
+        const phase: TaskProgressPhase = state.state === "running" ? "running" : "queued";
+        onProgress?.({ progress: parseTaskProgress(state.progress), phase });
         if (Date.now() >= deadline) throw new Error(`任务 ${taskId} 等待超时，请勿重复提交`);
         await delay(3000, signal);
     }
@@ -231,7 +373,7 @@ function parseImagePayload(payload: ImageApiResponse): string[] {
     return urls;
 }
 
-async function generateMediaTaskImages(request: ImageModelRequest, signal?: AbortSignal): Promise<string[]> {
+async function generateMediaTaskImages(request: ImageModelRequest, signal?: AbortSignal, onProgress?: (update: TaskProgressUpdate) => void): Promise<string[]> {
     const model = request.call.model;
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(request.options.count)) || 1)));
     if (model === "banana-2.1" && request.images.length > 14) {
@@ -255,7 +397,7 @@ async function generateMediaTaskImages(request: ImageModelRequest, signal?: Abor
         const created = await ciyuanPost<{ task_id?: string | number }>("/media/generate", body, signal);
         if (!created?.task_id) throw new Error("图片接口没有返回任务 ID");
         const taskId = String(created.task_id);
-        await waitCiyuanTask(taskId, signal);
+        await waitCiyuanTask(taskId, signal, onProgress);
         const blob = await ciyuanGetBlob(`/tasks/${encodeURIComponent(taskId)}/artifacts/image/content`, signal);
         results.push(await blobToDataUrl(blob));
     }
@@ -461,7 +603,7 @@ export function createCiyuanModels(): ModelAdapter {
                 throw new Error("该模型不支持参考图编辑");
             }
             if (imageTransport(model) === "media-task") {
-                return generateMediaTaskImages(request, options?.signal);
+                return generateMediaTaskImages(request, options?.signal, options?.onProgress);
             }
             return generateOpenAIImages(request, options);
         },
@@ -654,15 +796,41 @@ export function createCiyuanModels(): ModelAdapter {
                 params.aspect_ratio = ratio;
             }
 
-            const created = await ciyuanPost<{ task_id?: string | number }>("/media/generate", { model, prompt: request.prompt, params }, signal);
+            const promptText = spec.prompt_optional ? "" : request.prompt;
+            const created = await ciyuanPost<{ task_id?: string | number }>("/media/generate", { model, prompt: promptText, params }, signal);
             if (!created?.task_id) throw new Error("视频接口没有返回任务 ID");
             return { id: String(created.task_id) };
         },
 
         async queryVideoTask({ taskId }: VideoTaskQuery, options?: ModelRequestOptions): Promise<VideoGenerationTaskState> {
-            const state = await ciyuanGet<{ state?: string; error?: string }>(`/media/status/${encodeURIComponent(taskId)}`, options?.signal);
+            const state = await ciyuanGet<{ state?: string; progress?: number | string; error?: string }>(`/media/status/${encodeURIComponent(taskId)}`, options?.signal);
             if (state.state === "failed") return { status: "failed", error: state.error || "视频生成失败" };
-            if (state.state !== "success") return { status: "pending" };
+            if (state.state !== "success") {
+                const progress = parseTaskProgress(state.progress);
+                const phase: TaskProgressPhase = state.state === "running" ? "running" : "queued";
+                options?.onProgress?.({ progress, phase });
+                return { status: "pending", progress, phase };
+            }
+            options?.onProgress?.({ progress: 100, phase: "downloading" });
+            const artifact = await fetchTaskVideoArtifact(taskId, options?.signal).catch((error) => {
+                if (error instanceof CiyuanUnauthorizedError || options?.signal?.aborted) throw error;
+                return null;
+            });
+            if (artifact) {
+                const meta = await probeStreamableVideo(artifact.url, options?.signal);
+                return {
+                    status: "completed",
+                    result: {
+                        url: artifact.url,
+                        mimeType: meta.mimeType || artifact.mimeType || "video/mp4",
+                        streamable: true,
+                        bytes: meta.bytes,
+                        width: meta.width,
+                        height: meta.height,
+                        durationMs: meta.durationMs,
+                    },
+                };
+            }
             const blob = await ciyuanGetBlob(`/tasks/${encodeURIComponent(taskId)}/artifacts/video/content`, options?.signal);
             return { status: "completed", result: { blob } };
         },

@@ -11,6 +11,7 @@ import { getPluginErrorMessage, PluginError } from "@infinite-canvas/shared/plug
 import { hostActions } from "@workbench/lib/canvas/host-actions";
 import { formatBytes } from "@workbench/lib/image-utils";
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
+import { formatTaskProgressLabel, useTaskProgressStore } from "@workbench/ciyuan/task-progress-store";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
@@ -56,6 +57,7 @@ export function ImageContent({ ctx }: CanvasNodeContentProps) {
         try { ctx.setExpanded(!batchExpanded); } catch (error) { if (!ctx.scope.signal.aborted) toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); }
     };
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
+    const nodeProgressEntry = useTaskProgressStore((state) => (node.metadata?.status === "loading" ? state.entries[`node:${node.id}`] : undefined));
     const images = node.metadata?.images || [];
     const batchCount = images.length;
     const isBatchRoot = batchCount > 1;
@@ -64,12 +66,20 @@ export function ImageContent({ ctx }: CanvasNodeContentProps) {
     const primarySource = hasImage ? previewUrlFor(resource.storageKey, resource.url) : undefined;
 
     let content;
-    if (!isBatchRoot && node.metadata?.status === "loading") content = (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
-            <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.2em]">生成中</span>
-        </div>
-    );
+    if (!isBatchRoot && node.metadata?.status === "loading") {
+        const { text, percent, indeterminate } = formatTaskProgressLabel(nodeProgressEntry, { compact: true });
+        content = (
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-4" style={{ color: theme.node.activeStroke }}>
+                <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
+                <span className="text-[11px] font-medium tabular-nums tracking-[0.08em]">{text}</span>
+                {!indeterminate && typeof percent === "number" ? (
+                    <div className="h-1 w-28 max-w-[75%] overflow-hidden rounded-full" style={{ background: theme.node.stroke }} aria-hidden="true">
+                        <div className="h-full rounded-full transition-[width] duration-500 ease-out" style={{ width: `${Math.max(4, percent)}%`, background: theme.node.activeStroke }} />
+                    </div>
+                ) : null}
+            </div>
+        );
+    }
     else if (!isBatchRoot && node.metadata?.status === "error") content = (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
             <div className="text-xs leading-5 text-red-300">{node.metadata.errorDetails || "生成失败"}</div>
@@ -101,7 +111,7 @@ export function ImageContent({ ctx }: CanvasNodeContentProps) {
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                     />
                 ) : hasImage ? <div className="grid size-full place-items-center" title="双击查看图片"><ImageIcon className="size-6 opacity-40" /></div> : (
-                    <ImageSlotStatus image={primaryImage} />
+                    <ImageSlotStatus nodeId={node.id} image={primaryImage} />
                 )}
             </div>
             {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage(primaryImage.id)} onDelete={() => onDeleteBatchImage(primaryImage.id)} /> : null}
@@ -177,7 +187,7 @@ function ExpandedImageCard({ node, image, index, scope, onView, onSetPrimary, on
                 onView();
             }}
         >
-            {source && source !== failedPreview ? <img src={source} alt={node.title} draggable={false} onError={() => setFailedPreview(source)} className="pointer-events-none h-full w-full select-none object-contain" /> : hasImage ? <div className="grid size-full place-items-center" title="双击查看图片"><ImageIcon className="size-6 opacity-40" /></div> : <ImageSlotStatus image={image} />}
+            {source && source !== failedPreview ? <img src={source} alt={node.title} draggable={false} onError={() => setFailedPreview(source)} className="pointer-events-none h-full w-full select-none object-contain" /> : hasImage ? <div className="grid size-full place-items-center" title="双击查看图片"><ImageIcon className="size-6 opacity-40" /></div> : <ImageSlotStatus nodeId={node.id} image={image} />}
             {hasImage ? (
                 <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title="下载" onClick={(event) => (event.stopPropagation(), onDownload())}>
@@ -215,14 +225,21 @@ function BatchImageFailureActions({ placement, onRetry, onDelete }: { placement:
     );
 }
 
-function ImageSlotStatus({ image }: { image?: ImageSlot }) {
+function ImageSlotStatus({ nodeId, image }: { nodeId: string; image?: ImageSlot }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const progressEntry = useTaskProgressStore((state) => (image?.id ? state.entries[`node:${nodeId}:${image.id}`] : undefined));
+    const { text, percent, indeterminate } = formatTaskProgressLabel(progressEntry, { compact: true });
 
     const failed = image?.status === "error";
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
             {failed ? <span className="text-xs leading-5">{image.errorDetails || "生成失败"}</span> : <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />}
-            {!failed ? <span className="text-[10px] tracking-[0.2em]">生成中</span> : null}
+            {!failed ? <span className="text-[11px] font-medium tabular-nums tracking-[0.08em]">{text}</span> : null}
+            {!failed && !indeterminate && typeof percent === "number" ? (
+                <div className="h-1 w-24 max-w-[75%] overflow-hidden rounded-full" style={{ background: theme.node.stroke }} aria-hidden="true">
+                    <div className="h-full rounded-full transition-[width] duration-500 ease-out" style={{ width: `${Math.max(4, percent)}%`, background: theme.node.activeStroke }} />
+                </div>
+            ) : null}
         </div>
     );
 }

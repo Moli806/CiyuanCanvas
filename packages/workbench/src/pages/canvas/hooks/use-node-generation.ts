@@ -23,10 +23,13 @@ import { models } from "@workbench/services/api/models/runtime";
 import { requestEdit, requestGeneration, requestImageQuestion } from "@workbench/services/api/image";
 import { requestAudioGeneration } from "@workbench/services/api/audio";
 import { createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
-import { isCiyuanAssetUrl, mirrorToCanvasAssets } from "@workbench/ciyuan/asset-mirror";
+import { CANVAS_VIDEO_MIRROR_MAX_BYTES, isCiyuanAssetUrl, mirrorToCanvasAssets } from "@workbench/ciyuan/asset-mirror";
+import { getCiyuanModel } from "@workbench/ciyuan/catalog";
+import { useTaskProgressStore } from "@workbench/ciyuan/task-progress-store";
+import type { TaskProgressUpdate } from "@workbench/services/api/models/types";
 import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
 import { readImageBlob } from "@workbench/services/image-storage";
-import { useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
+import { modelOptionName, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { useAssetStore } from "@workbench/stores/use-asset-store";
 import { getDataUrlByteSize } from "@workbench/lib/image-utils";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
@@ -59,8 +62,16 @@ async function withCanvasAssetMirror(source: { input: Blob | string } | { extern
     const file = await uploadMediaFile(source.input, "file", signal);
     signal.throwIfAborted();
     if (!file.url) {
-        const blob = await readMediaBlob(file.storageKey, undefined, { signal });
-        file.url = await mirrorToCanvasAssets(blob, kind, signal);
+        if (kind === "video") {
+            if (file.bytes <= CANVAS_VIDEO_MIRROR_MAX_BYTES) {
+                void readMediaBlob(file.storageKey, undefined)
+                    .then((blob) => mirrorToCanvasAssets(blob, "video"))
+                    .catch(() => undefined);
+            }
+        } else {
+            const blob = await readMediaBlob(file.storageKey, undefined, { signal });
+            file.url = await mirrorToCanvasAssets(blob, kind, signal);
+        }
     }
     return { external: file };
 }
@@ -207,11 +218,13 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         const { signal } = request.controller;
         request.webVideoTask = binding;
         let accepted = false;
+        const progressKey = `node:${binding.nodeId}`;
+        const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
         try {
             await readWebVideoTaskResult(session, binding, () => useConfigStore.getState().config, signal, (video) => applyResult(binding.nodeId, "video", signal, (nodes) =>
                 nodes.map((node) => isWebVideoTaskOwner(projectId, node, binding) && sameWebVideoTask(node.metadata?.webVideoTask, binding) ? applyGeneratedVideo(node, video) : node),
                 binding.id,
-            ), { expected: options?.previous ?? null, originalFingerprint: options?.originalFingerprint, onAccepted: () => { accepted = true; options?.onAccepted?.(); } });
+            ), { expected: options?.previous ?? null, originalFingerprint: options?.originalFingerprint, onAccepted: () => { accepted = true; options?.onAccepted?.(); }, onProgress });
         } catch (error) {
             if (accepted) throw error;
             signal.throwIfAborted();
@@ -223,6 +236,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             setGenerationNodes((nodes) => nodes.map((node) => node.id === binding.nodeId
                 ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails, webVideoTask: failed ? undefined : binding } } : node));
             throw error;
+        } finally {
+            useTaskProgressStore.getState().clearProgress(progressKey);
         }
     }, [projectId, session, applyResult, setGenerationNodes]);
 
@@ -269,9 +284,17 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 return;
             }
             if (videoTask.id !== options.taskId) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
-            const result = await waitForVideoGenerationTask(config, videoTask, options);
-            await session.commitMediaResult(await withCanvasAssetMirror(await resolveGeneratedVideo(result, signal), "video", signal), signal, (video) => applyResult(nodeId, "video", signal, (nodes) => nodes.map((item) =>
-                item.id === nodeId && item.type === CanvasNodeType.Video ? applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra }) : item), videoTask.id), mediaReceipt(nodeId, signal, options.taskId, onAccepted));
+            const progressKey = `node:${nodeId}`;
+            try {
+                const result = await waitForVideoGenerationTask(config, videoTask, {
+                    ...options,
+                    onProgress: (update) => useTaskProgressStore.getState().setProgress(progressKey, update),
+                });
+                await session.commitMediaResult(await withCanvasAssetMirror(await resolveGeneratedVideo(result, signal), "video", signal), signal, (video) => applyResult(nodeId, "video", signal, (nodes) => nodes.map((item) =>
+                    item.id === nodeId && item.type === CanvasNodeType.Video ? applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra }) : item), videoTask.id), mediaReceipt(nodeId, signal, options.taskId, onAccepted));
+            } finally {
+                useTaskProgressStore.getState().clearProgress(progressKey);
+            }
         },
         [projectId, session, observeWebVideo, applyResult, mediaReceipt],
     );
@@ -460,11 +483,23 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 y: sourceNode.position.y + sourceNode.height / 2,
             });
             const rootId = target.id;
-            const effectivePrompt = generationContext.prompt;
+            const activeVideoSpec = mode === "video" ? getCiyuanModel(modelOptionName(generationConfig.model))?.video : undefined;
+            const effectivePrompt = activeVideoSpec?.prompt_optional ? "" : generationContext.prompt;
+            if (mode === "video" && activeVideoSpec) {
+                if (activeVideoSpec.max_images === 0 && generationContext.referenceImages.length > 0) {
+                    toast.warning("当前模型不支持参考图，请先断开图片节点，仅连接源视频节点。", workbenchMessageOptions.warning);
+                    throw new PluginError("PLUGIN_OPERATION_FAILED");
+                }
+                const minVideos = activeVideoSpec.min_videos ?? (activeVideoSpec.prompt_optional ? 1 : 0);
+                if (generationContext.referenceVideos.length < minVideos) {
+                    toast.warning(`请先连接至少 ${minVideos} 个源视频节点。`, workbenchMessageOptions.warning);
+                    throw new PluginError("PLUGIN_OPERATION_FAILED");
+                }
+            }
             setRunningNodeId(nodeId);
             const controller = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), AbortSignal.any([commandContext.signal, generationContext.signal, ...(sourceResource ? [sourceResource.signal] : [])]));
             const begin = (metadata: CanvasNodeMetadata) => {
-                const changes = { status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: prompt, ...metadata };
+                const changes = { status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: activeVideoSpec?.prompt_optional ? "" : prompt, ...metadata };
                 if (rootId === nodeId) {
                     commitCanvas([{ type: "update_node", id: nodeId, metadata: changes }]);
                 } else {
@@ -508,12 +543,19 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                             };
                             const release = session.subscribe(check);
                             let accepted = false;
+                            const slotProgressKey = `node:${rootId}:${imageId}`;
+                            const onProgress = (update: TaskProgressUpdate) => {
+                                const store = useTaskProgressStore.getState();
+                                store.setProgress(slotProgressKey, update);
+                                if (imageIds.length === 1) store.setProgress(`node:${rootId}`, update);
+                            };
+                            const imageOptions = { ...options, onProgress };
                             try {
                                 check();
                                 signal.throwIfAborted();
                                 const image = referenceImages.length
-                                    ? await requestEdit({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, options).then((items) => items[0])
-                                    : await requestGeneration({ ...generationConfig, count: "1" }, effectivePrompt, options).then((items) => items[0]);
+                                    ? await requestEdit({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, imageOptions).then((items) => items[0])
+                                    : await requestGeneration({ ...generationConfig, count: "1" }, effectivePrompt, imageOptions).then((items) => items[0]);
                                 const applied = await applyImageResult({ nodeId: rootId, signal, taskId: options.taskId }, image.dataUrl, (prev, uploaded) => {
                                     const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
                                     const item: CanvasNodeImage = { id: imageId, status: NODE_STATUS_SUCCESS, content: uploaded.url ?? "", storageKey: uploaded.storageKey, naturalWidth: uploaded.width, naturalHeight: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType };
@@ -550,7 +592,13 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                                 if (!firstError) firstError = errorDetails;
                                 hasFailure = true;
                                 setGenerationNodes((prev) => prev.map((node) => (node.id === rootId ? { ...node, metadata: { ...node.metadata, images: node.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image)) } } : node)));
-                            } finally { release(); task.finish(rootId, signal); }
+                            } finally {
+                                const store = useTaskProgressStore.getState();
+                                store.clearProgress(slotProgressKey);
+                                if (imageIds.length === 1) store.clearProgress(`node:${rootId}`);
+                                release();
+                                task.finish(rootId, signal);
+                            }
                             return false;
                         }),
                     );
@@ -735,8 +783,11 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             }
 
             const context = hasSavedImageMetadata ? null : buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, node.metadata?.composerContent ?? node.metadata?.prompt ?? "", commandContext.scope);
-            const prompt = savedImageMetadata?.prompt || context?.prompt || "";
-            if (!prompt) {
+            const retryVideoSpec = node.type === CanvasNodeType.Video ? getCiyuanModel(modelOptionName(generationConfig.model))?.video : undefined;
+            const retryPromptOptional = Boolean(retryVideoSpec?.prompt_optional);
+            const rawPrompt = savedImageMetadata?.prompt || context?.prompt || "";
+            const prompt = retryPromptOptional ? "" : rawPrompt;
+            if (!prompt && !retryPromptOptional) {
                 toast.warning("找不到提示词，无法重试", workbenchMessageOptions.warning);
                 throw new PluginError("PLUGIN_OPERATION_FAILED");
             }
@@ -791,9 +842,23 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 }
 
                 const options = task.options(node.id, node.id, controller.signal, imageId);
-                const image = useReferenceImages
-                    ? await requestEdit(generationConfig, prompt, retryImages, options).then((items) => items[0])
-                    : await requestGeneration(generationConfig, prompt, options).then((items) => items[0]);
+                const retrySlotId = imageId || node.metadata?.primaryImageId;
+                const retrySlotKey = retrySlotId ? `node:${node.id}:${retrySlotId}` : `node:${node.id}`;
+                const retryOnProgress = (update: TaskProgressUpdate) => {
+                    const store = useTaskProgressStore.getState();
+                    store.setProgress(retrySlotKey, update);
+                    if (retrySlotKey !== `node:${node.id}`) store.setProgress(`node:${node.id}`, update);
+                };
+                let image;
+                try {
+                    image = useReferenceImages
+                        ? await requestEdit(generationConfig, prompt, retryImages, { ...options, onProgress: retryOnProgress }).then((items) => items[0])
+                        : await requestGeneration(generationConfig, prompt, { ...options, onProgress: retryOnProgress }).then((items) => items[0]);
+                } finally {
+                    const store = useTaskProgressStore.getState();
+                    store.clearProgress(retrySlotKey);
+                    if (retrySlotKey !== `node:${node.id}`) store.clearProgress(`node:${node.id}`);
+                }
                 const applied = await applyImageResult({ nodeId: node.id, signal: controller.signal, taskId: options.taskId }, image.dataUrl, (prev, uploadedImage) => {
                     const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
                     const retryImage: CanvasNodeImage = {

@@ -163,9 +163,10 @@ export function buildVideoLog(
         videoGenerateAudio: config.videoGenerateAudio, videoWatermark: config.videoWatermark,
         videoMode: config.videoMode === "reference" ? "reference" : "frames",
     };
+    const displayModel = (model.includes(":") ? model.slice(model.indexOf(":") + 1) : model).trim();
     return {
         kind: "video", id: crypto.randomUUID(), generationId: crypto.randomUUID(), sessionId,
-        createdAt: Date.now(), title: prompt.slice(0, 18) || "未命名", prompt,
+        createdAt: Date.now(), title: prompt.trim().slice(0, 18) || (videoReferences?.[0]?.name ? `${displayModel} · ${videoReferences[0].name}` : displayModel || "未命名"), prompt,
         time: new Date().toLocaleString("zh-CN", { hour12: false }),
         model, config: logConfig, references,
         ...(videoReferences?.length ? { videoReferences } : {}),

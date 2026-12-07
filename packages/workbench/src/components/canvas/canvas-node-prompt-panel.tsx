@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
-import { ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
+import { AlertTriangle, ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 import { toast } from "sonner";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { CanvasDialog } from "./canvas-dialog";
 
+import { getCiyuanModel } from "@workbench/ciyuan/catalog";
 import { CiyuanModelPicker } from "@workbench/ciyuan/model-picker";
 import { normalizeVideoModeValue } from "@workbench/ciyuan/video-settings-panel";
-import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
+import { defaultConfig, modelOptionName, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { computeMediaSize, inferMediaScale } from "@workbench/lib/media-size";
 import { getNodeDefinition } from "@workbench/lib/canvas/node-registry";
@@ -51,8 +52,19 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const config = fixedRatio ? { ...nodeConfig, size: computeMediaSize(inferMediaScale(nodeConfig.size) === "auto" ? "2k" : inferMediaScale(nodeConfig.size), fixedRatio), count: "1" } : nodeConfig;
     const hasTextContent = mode === "text" && Boolean(node.metadata?.content);
     const hasImageContent = mode === "image" && Boolean(node.metadata?.storageKey || node.metadata?.content);
-    const canUseReferences = mentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
-    const hasReferenceVideo = mode === "video" && normalizeVideoModeValue(config.videoMode) !== "frames" && mentionReferences.some((reference) => reference.nodeId !== node.id && reference.kind === "video");
+    const connectedRefs = mentionReferences.filter((reference) => reference.nodeId !== node.id);
+    const connectedImageCount = connectedRefs.filter((reference) => reference.kind === "image").length;
+    const connectedVideoCount = connectedRefs.filter((reference) => reference.kind === "video").length;
+    const videoSpec = mode === "video" ? getCiyuanModel(modelOptionName(config.model))?.video : undefined;
+    const hideVideoPrompt = Boolean(mode === "video" && videoSpec?.prompt_optional);
+    const disallowImagesForVideo = Boolean(mode === "video" && videoSpec && videoSpec.max_images === 0 && connectedImageCount > 0);
+    const minImagesRequired = videoSpec?.min_images ?? 0;
+    const minVideosRequired = videoSpec ? (videoSpec.min_videos ?? (videoSpec.prompt_optional ? 1 : 0)) : 0;
+    const missingRequiredVideoRefs = Boolean(
+        mode === "video" && videoSpec && (connectedImageCount < minImagesRequired || connectedVideoCount < minVideosRequired),
+    );
+    const canUseReferences = connectedRefs.some((reference) => (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
+    const hasReferenceVideo = mode === "video" && normalizeVideoModeValue(config.videoMode) !== "frames" && connectedVideoCount > 0;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
     const report = (error: unknown) => { if (!ctx.scope.signal.aborted) void toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); };
@@ -81,8 +93,9 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     };
 
     const submit = () => {
-        const text = prompt;
-        if ((!text && !canUseReferences) || isRunning) return;
+        if (isRunning || disallowImagesForVideo || missingRequiredVideoRefs) return;
+        const text = hideVideoPrompt ? "" : prompt;
+        if (!hideVideoPrompt && !text && !canUseReferences) return;
         void ctx.commands.execute(nodeGenerate, { nodeId: node.id, mode, prompt: text }, { scope: ctx.scope }).catch((error) => {
             if (!isNodeGenerationStopped(error)) report(error);
         });
@@ -104,22 +117,43 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
             onWheel={(event) => event.stopPropagation()}
         >
             <CanvasNodeReferenceBar nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
-            <CanvasPromptChipInput
-                value={prompt}
-                references={mentionReferences}
-                onChange={updatePrompt}
-                onSubmit={submit}
-                className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
-                style={{ background: "transparent", color: theme.node.text }}
-                placeholder={promptPlaceholder}
-            />
+            {hideVideoPrompt ? (
+                disallowImagesForVideo ? (
+                    <div role="status" className="mb-2 flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs leading-5 text-amber-700 dark:text-amber-300">
+                        <AlertTriangle className="size-4 shrink-0" />
+                        <span>当前模型不支持参考图，请先断开图片节点，仅连接源视频节点。</span>
+                    </div>
+                ) : (
+                    <div className="px-2 py-3 text-xs leading-5" style={{ color: theme.node.muted }}>
+                        {missingRequiredVideoRefs
+                            ? minImagesRequired > 0
+                                ? `请先连接 ${minImagesRequired} 张参考图和 ${minVideosRequired} 个源视频节点，无需输入提示词。`
+                                : `请点击上方「+」或连线连接 ${minVideosRequired} 个源视频节点，选择清晰度后即可开始处理（无需输入提示词）。`
+                            : "已连接源视频，选择清晰度后点击右侧按钮即可开始处理（无需输入提示词）。"}
+                    </div>
+                )
+            ) : (
+                <CanvasPromptChipInput
+                    value={prompt}
+                    references={mentionReferences}
+                    onChange={updatePrompt}
+                    onSubmit={submit}
+                    className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
+                    style={{ background: "transparent", color: theme.node.text }}
+                    placeholder={promptPlaceholder}
+                />
+            )}
 
             <div className="mt-2 flex min-w-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
-                    <Tooltip><TooltipTrigger asChild>
-                        <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-full" style={{ color: theme.node.text }} onClick={openExpandedEditor} aria-label="放大编辑"><Maximize2 className="size-3.5" /></Button>
-                    </TooltipTrigger><TooltipContent>放大编辑</TooltipContent></Tooltip>
-                    <CanvasPromptLibrary onSelect={updatePrompt} />
+                    {hideVideoPrompt ? null : (
+                        <>
+                            <Tooltip><TooltipTrigger asChild>
+                                <Button type="button" variant="ghost" size="icon-sm" className="shrink-0 rounded-full" style={{ color: theme.node.text }} onClick={openExpandedEditor} aria-label="放大编辑"><Maximize2 className="size-3.5" /></Button>
+                            </TooltipTrigger><TooltipContent>放大编辑</TooltipContent></Tooltip>
+                            <CanvasPromptLibrary onSelect={updatePrompt} />
+                        </>
+                    )}
                     {mode === "image" ? (
                         <>
                             <CiyuanModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="image" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
@@ -153,7 +187,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                 <Button
                     type="button" variant={isRunning ? "destructive" : "default"}
                     className="h-10 min-w-16 shrink-0 rounded-full px-3"
-                    disabled={!isRunning && !prompt && !canUseReferences}
+                    disabled={!isRunning && (disallowImagesForVideo || missingRequiredVideoRefs || (!hideVideoPrompt && !prompt && !canUseReferences))}
                     onClick={() => (isRunning ? void ctx.commands.execute(nodeStop, { nodeId: node.id, confirm: true }, { scope: ctx.scope }).catch(report) : submit())}
                     aria-label={(isRunning ? "停止生成" : "生成")}
                 >
