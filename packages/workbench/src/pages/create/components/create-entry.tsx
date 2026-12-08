@@ -2,12 +2,15 @@ import { Download, FolderPlus, ImagePlus, LoaderCircle, RotateCcw } from "lucide
 import { useState, type ReactNode } from "react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
-import type { StoredOutputAudio, StoredOutputImage, StoredOutputVideo } from "@infinite-canvas/shared/sync-records";
+import type { StoredOutputAudio, StoredOutputImage, StoredOutputModel3D, StoredOutputVideo } from "@infinite-canvas/shared/sync-records";
 import { ImageThumbnail } from "@workbench/components/image-thumbnail";
 import { MediaPlayer } from "@workbench/components/media-player";
+import { Model3DViewer } from "@workbench/components/model3d-viewer";
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/lib/audio-generation";
 import { formatBytes, formatDuration } from "@workbench/lib/image-utils";
 import { hasUnverifiedVideoTask } from "@workbench/services/generation-records";
+import { formatCiyuanAudioSummary } from "@workbench/ciyuan/audio-settings-panel";
+import { formatCiyuanModel3DSummary } from "@workbench/ciyuan/model3d-settings-panel";
 import { getCiyuanModel } from "@workbench/ciyuan/catalog";
 import { imageQualityLabel, imageSizeLabel } from "@workbench/ciyuan/image-settings-panel";
 import { formatTaskProgressLabel, useTaskProgressStore } from "@workbench/ciyuan/task-progress-store";
@@ -15,7 +18,7 @@ import { videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbe
 import { Shimmer } from "@workbench/components/ai-elements/shimmer";
 import { modelOptionName } from "@workbench/stores/use-config-store";
 import type { ReferenceImage } from "@workbench/types/image";
-import type { AudioLog, CreateLog, ImageLog, VideoLog } from "@workbench/services/create/logs";
+import type { AudioLog, CreateLog, ImageLog, Model3DLog, VideoLog } from "@workbench/services/create/logs";
 
 export type CreateEntryActions = {
     signal: AbortSignal;
@@ -27,6 +30,7 @@ export type CreateEntryActions = {
     onSaveVideo: (log: VideoLog, video: StoredOutputVideo) => Promise<void>;
     onDownloadVideo: (video: StoredOutputVideo) => Promise<void>;
     onDownloadAudio: (audio: StoredOutputAudio) => Promise<void>;
+    onDownloadModel3D: (model3d: StoredOutputModel3D, title?: string) => Promise<void>;
     onReuse: (log: CreateLog) => void;
     onRegenerate: (log: CreateLog) => void;
     onWaitVideo: (log: VideoLog) => void;
@@ -62,7 +66,13 @@ export function CreateEntry({ log, actions, hidePrompt = false }: { log: CreateL
 }
 
 export function CreateEntryResults({ log, actions }: { log: CreateLog; actions: CreateEntryActions }) {
-    return log.kind === "image" ? <ImageResults log={log} actions={actions} /> : log.kind === "video" ? <VideoResults log={log} actions={actions} /> : <AudioResults log={log} actions={actions} />;
+    return log.kind === "image"
+        ? <ImageResults log={log} actions={actions} />
+        : log.kind === "video"
+          ? <VideoResults log={log} actions={actions} />
+          : log.kind === "model3d"
+            ? <Model3DResults log={log} actions={actions} />
+            : <AudioResults log={log} actions={actions} />;
 }
 
 function ImageResults({ log, actions }: { log: ImageLog; actions: CreateEntryActions }) {
@@ -167,7 +177,7 @@ function VideoResult({ log, video, actions }: { log: VideoLog; video: StoredOutp
 
 function AudioResults({ log, actions }: { log: AudioLog; actions: CreateEntryActions }) {
     if (log.audio) return <AudioResult log={log} audio={log.audio} actions={actions} />;
-    if (log.status === "pending" && !log.error) return <div className="max-w-[480px]"><PendingResult kind="audio" /></div>;
+    if (log.status === "pending" && !log.error) return <div className="max-w-[480px]"><PendingResult kind="audio" progressKey={`audio:${log.id}`} /></div>;
     return (
         <div className="max-w-[480px]">
             <ResultMessage tone="error" text={log.status === "interrupted" ? "页面已重新打开，这次音频结果无法确认。" : log.error || "生成失败"} />
@@ -179,15 +189,52 @@ function AudioResults({ log, actions }: { log: AudioLog; actions: CreateEntryAct
 }
 
 function AudioResult({ log, audio, actions }: { log: AudioLog; audio: StoredOutputAudio; actions: CreateEntryActions }) {
+    const modelName = modelOptionName(log.config.audioModel || log.model);
+    const metaParts = [
+        audio.bytes > 0 ? formatBytes(audio.bytes) : "",
+        formatCiyuanAudioSummary(log.config as Parameters<typeof formatCiyuanAudioSummary>[0], modelName),
+    ].filter(Boolean);
     return (
         <div className="max-w-[480px] overflow-hidden rounded-xl border bg-background">
             <div className="p-3">
                 <MediaPlayer source={{ kind: "audio", storageKey: audio.storageKey, url: audio.url, signal: actions.signal }} className="w-full" />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2.5">
-                <p className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground">{`${formatBytes(audio.bytes)} · ${audioFormatLabel(log.config.audioFormat)} · ${audioVoiceLabel(log.config.audioVoice)}`}</p>
+                <p className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground">{metaParts.join(" · ") || "音频已生成"}</p>
                 <div className="flex shrink-0 gap-1">
                     <ResultButton label="下载" icon={<Download className="size-3.5" />} onClick={() => void actions.onDownloadAudio(audio)} />
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function Model3DResults({ log, actions }: { log: Model3DLog; actions: CreateEntryActions }) {
+    if (log.model3d) return <Model3DResult log={log} model3d={log.model3d} actions={actions} />;
+    if (log.status === "pending" && !log.error) return <div className="max-w-[520px]"><PendingResult kind="video" progressKey={`model3d:${log.id}`} /></div>;
+    return (
+        <div className="max-w-[520px]">
+            <ResultMessage tone="error" text={log.status === "interrupted" ? "页面已重新打开，这次 3D 模型结果无法确认。" : log.error || "生成失败"} />
+            <div className="mt-2 flex gap-1">
+                <Button variant="ghost" size="xs" onClick={() => actions.onRegenerate(log)}>重新生成</Button>
+            </div>
+        </div>
+    );
+}
+
+function Model3DResult({ log, model3d, actions }: { log: Model3DLog; model3d: StoredOutputModel3D; actions: CreateEntryActions }) {
+    const modelName = modelOptionName(log.config.model3dModel || log.model);
+    const metaParts = [
+        model3d.bytes > 0 ? formatBytes(model3d.bytes) : "",
+        formatCiyuanModel3DSummary(log.config, modelName),
+    ].filter(Boolean);
+    return (
+        <div className="max-w-[520px] overflow-hidden rounded-xl border bg-background">
+            <Model3DViewer source={{ storageKey: model3d.storageKey, url: model3d.url, signal: actions.signal }} />
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2.5">
+                <p className="min-w-0 truncate text-[11px] tabular-nums text-muted-foreground">{metaParts.join(" · ") || "3D 模型已生成"}</p>
+                <div className="flex shrink-0 gap-1">
+                    <ResultButton label="下载 .glb" icon={<Download className="size-3.5" />} onClick={() => void actions.onDownloadModel3D(model3d, log.title)} />
                 </div>
             </div>
         </div>
@@ -204,15 +251,13 @@ function PendingResult({ kind, progressKey }: { kind: "image" | "video" | "audio
     return (
         <div className={cn("flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed bg-muted/50 px-4 text-sm text-muted-foreground", kind === "image" ? "aspect-square" : kind === "video" ? "aspect-video" : "h-24")}>
             <Shimmer className="text-sm tabular-nums">{text}</Shimmer>
-            {kind === "audio" ? null : (
-                <div className="h-1.5 w-40 max-w-[80%] overflow-hidden rounded-full bg-foreground/10" aria-hidden="true">
-                    {!indeterminate && typeof percent === "number" ? (
-                        <div className="h-full rounded-full bg-foreground/70 transition-[width] duration-500 ease-out" style={{ width: `${Math.max(4, percent)}%` }} />
-                    ) : (
-                        <div className="h-full w-1/3 animate-pulse rounded-full bg-foreground/30" />
-                    )}
-                </div>
-            )}
+            <div className="h-1.5 w-40 max-w-[80%] overflow-hidden rounded-full bg-foreground/10" aria-hidden="true">
+                {!indeterminate && typeof percent === "number" ? (
+                    <div className="h-full rounded-full bg-foreground/70 transition-[width] duration-500 ease-out" style={{ width: `${Math.max(4, percent)}%` }} />
+                ) : (
+                    <div className="h-full w-1/3 animate-pulse rounded-full bg-foreground/30" />
+                )}
+            </div>
         </div>
     );
 }
@@ -222,12 +267,20 @@ function ResultMessage({ tone, text }: { tone: "error" | "muted"; text: string }
 }
 
 function entrySummary(log: CreateLog) {
-    if (log.kind === "audio") return [
-        modelOptionName(log.config.audioModel || log.model),
-        audioVoiceLabel(log.config.audioVoice),
-        audioFormatLabel(log.config.audioFormat),
-        audioSpeedLabel(log.config.audioSpeed),
-    ].filter(Boolean);
+    if (log.kind === "audio") {
+        const audioModel = modelOptionName(log.config.audioModel || log.model);
+        return [
+            audioModel,
+            formatCiyuanAudioSummary(log.config as Parameters<typeof formatCiyuanAudioSummary>[0], audioModel),
+        ].filter(Boolean);
+    }
+    if (log.kind === "model3d") {
+        const model3dName = modelOptionName(log.config.model3dModel || log.model);
+        return [
+            model3dName,
+            formatCiyuanModel3DSummary(log.config, model3dName),
+        ].filter(Boolean);
+    }
     if (log.kind === "image") return [
         modelOptionName(log.config.imageModel || log.model),
         imageQualityLabel(log.config.quality),

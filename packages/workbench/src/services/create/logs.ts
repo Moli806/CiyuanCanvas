@@ -1,15 +1,18 @@
-import type { StoredOutputAudio, StoredOutputImage, StoredOutputVideo, WorkbenchVideoTask } from "@infinite-canvas/shared/sync-records";
+import type { StoredOutputAudio, StoredOutputImage, StoredOutputModel3D, StoredOutputVideo, WorkbenchVideoTask } from "@infinite-canvas/shared/sync-records";
 import type { AiConfig } from "@workbench/stores/use-config-store";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
 import { normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@workbench/lib/audio-generation";
+import { clampMusicDuration, normalizeCiyuanAudioFormat, normalizeCiyuanSampleRate, sanitizeCiyuanVoice } from "@workbench/ciyuan/audio-settings-panel";
+import { normalizeModel3DFormat, normalizeModel3DQuality, normalizeModel3DSmoothness, normalizeModel3DTexture } from "@workbench/ciyuan/model3d-spec";
 
-export type CreateKind = "image" | "video" | "audio";
-export type CreateMode = CreateKind | "agent";
+export type CreateKind = "image" | "video" | "audio" | "model3d";
+export type CreateMode = "image" | "video" | "music" | "speech" | "audio" | "model3d" | "agent";
 
 export type ImageLogConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "size" | "count">;
 export type VideoLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode">;
-export type AudioLogConfig = Pick<AiConfig, "model" | "audioModel" | "audioVoice" | "audioFormat" | "audioSpeed">;
+export type AudioLogConfig = Pick<AiConfig, "model" | "audioModel" | "audioVoice" | "audioFormat" | "audioSpeed" | "audioDuration" | "audioSampleRate">;
+export type Model3DLogConfig = Pick<AiConfig, "model" | "model3dModel" | "model3dQuality" | "model3dSmoothness" | "model3dTexture" | "model3dFormat">;
 
 export type ImageLog = {
     kind: "image";
@@ -80,7 +83,27 @@ export type AudioLog = {
     error?: string;
 };
 
-export type CreateLog = ImageLog | VideoLog | AudioLog;
+export type Model3DLog = {
+    kind: "model3d";
+    id: string;
+    generationId: string;
+    sessionId?: string;
+    createdAt: number;
+    title: string;
+    prompt: string;
+    time: string;
+    model: string;
+    config: Model3DLogConfig;
+    references: ReferenceImage[];
+    views?: string[];
+    durationMs: number;
+    size: string;
+    status: "pending" | "success" | "failed" | "interrupted";
+    model3d?: StoredOutputModel3D;
+    error?: string;
+};
+
+export type CreateLog = ImageLog | VideoLog | AudioLog | Model3DLog;
 
 export type CreateSession = { id: string; title: string; count: number; updatedAt: number };
 
@@ -130,6 +153,7 @@ export function buildImageLog(
     requestIds?: string[],
 ): ImageLog {
     const id = crypto.randomUUID();
+    const displayModel = (model.includes(":") ? model.slice(model.indexOf(":") + 1) : model).trim();
     return {
         kind: "image", id, generationId: crypto.randomUUID(), sessionId,
         slots: Array.from({ length: count }, (_, index) => ({
@@ -137,7 +161,7 @@ export function buildImageLog(
             ...(requestIds?.[index] ? { requestId: requestIds[index] } : {}),
         })),
         ...(requestIds?.length ? { requestIds } : {}),
-        createdAt: Date.now(), title: prompt.slice(0, 18) || "未命名", prompt,
+        createdAt: Date.now(), title: prompt.trim().slice(0, 18) || (references?.[0]?.name ? `${displayModel} · ${references[0].name}` : displayModel || "未命名"), prompt,
         time: new Date().toLocaleString("zh-CN", { hour12: false }),
         model,
         config: { model: config.model, imageModel: config.imageModel, quality: config.quality, size: config.size, count: config.count },
@@ -185,17 +209,56 @@ export function buildAudioLog(prompt: string, model: string, config: AiConfig, s
         model,
         config: {
             model: config.model, audioModel: model,
-            audioVoice: normalizeAudioVoiceValue(config.audioVoice),
-            audioFormat: normalizeAudioFormatValue(config.audioFormat),
+            audioVoice: sanitizeCiyuanVoice(config.audioVoice) || normalizeAudioVoiceValue(config.audioVoice),
+            audioFormat: normalizeCiyuanAudioFormat(config.audioFormat) || normalizeAudioFormatValue(config.audioFormat),
             audioSpeed: normalizeAudioSpeedValue(config.audioSpeed),
+            audioDuration: String(clampMusicDuration(config.audioDuration)),
+            audioSampleRate: String(normalizeCiyuanSampleRate(config.audioSampleRate)),
         },
         references: [], durationMs: 0, size: "", status: "pending",
+    };
+}
+
+export function buildModel3DLog(
+    prompt: string,
+    model: string,
+    config: AiConfig,
+    references: ReferenceImage[],
+    sessionId: string,
+    views?: string[],
+): Model3DLog {
+    const displayModel = (model.includes(":") ? model.slice(model.indexOf(":") + 1) : model).trim();
+    return {
+        kind: "model3d", id: crypto.randomUUID(), generationId: crypto.randomUUID(), sessionId,
+        createdAt: Date.now(),
+        title: prompt.trim().slice(0, 18) || (references[0]?.name ? `${displayModel} · ${references[0].name}` : displayModel || "3D 模型"),
+        prompt: "",
+        time: new Date().toLocaleString("zh-CN", { hour12: false }),
+        model,
+        config: {
+            model: config.model,
+            model3dModel: model,
+            model3dQuality: normalizeModel3DQuality(config.model3dQuality),
+            model3dSmoothness: normalizeModel3DSmoothness(config.model3dSmoothness),
+            model3dTexture: normalizeModel3DTexture(config.model3dTexture),
+            model3dFormat: normalizeModel3DFormat(config.model3dFormat),
+        },
+        references,
+        ...(views?.length ? { views } : {}),
+        durationMs: 0, size: "", status: "pending",
     };
 }
 
 /** 记录里只保留可跨设备保存的媒体引用。 */
 export function serializeLog(log: CreateLog): CreateLog {
     if (log.kind === "audio") return { ...log, audio: log.audio?.storageKey ? { ...log.audio, url: undefined } : log.audio };
+    if (log.kind === "model3d") {
+        return {
+            ...log,
+            references: log.references.map(({ dataUrl, url, ...item }) => item.storageKey ? item : { ...item, dataUrl, url }),
+            model3d: log.model3d?.storageKey ? { ...log.model3d, url: undefined } : log.model3d,
+        };
+    }
     if (log.kind === "image") {
         return {
             ...log,

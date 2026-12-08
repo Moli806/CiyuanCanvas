@@ -1,7 +1,7 @@
 import type { CiyuanPricingEntry } from "./pricing";
 import { CiyuanUnauthorizedError, readApiMessage, registerCiyuanSessionReset, resetCiyuanSession, sessionRequest } from "./session";
 
-export type CiyuanCapability = "image" | "video" | "text" | "audio";
+export type CiyuanCapability = "image" | "video" | "text" | "audio" | "model3d";
 
 export type CiyuanVideoSpec = {
     min_seconds: number;
@@ -29,9 +29,65 @@ export type CiyuanImageSpec = {
     resolutions?: string[];
     ratios?: string[];
     max_count?: number;
+    min_images?: number;
+    max_images?: number;
+    prompt_optional?: boolean;
     supports_background?: boolean;
     supports_edit?: boolean;
 };
+
+export function isImagePromptOptional(modelName: string, spec?: CiyuanImageSpec): boolean {
+    return Boolean(spec?.prompt_optional) || modelName.trim() === "图片超清";
+}
+
+export function getImageMinReferences(modelName: string, spec?: CiyuanImageSpec): number {
+    if (typeof spec?.min_images === "number") return spec.min_images;
+    return modelName.trim() === "图片超清" ? 1 : 0;
+}
+
+export function getImageMaxReferences(modelName: string, spec?: CiyuanImageSpec): number | undefined {
+    if (typeof spec?.max_images === "number") return spec.max_images;
+    return modelName.trim() === "图片超清" ? 1 : undefined;
+}
+
+export type CiyuanAudioSpec = {
+    mode: "music" | "tts";
+    max_prompt?: number;
+    min_duration?: number;
+    max_duration?: number;
+    default_duration?: number;
+    supports_voice?: boolean;
+    supports_format?: boolean;
+    formats?: string[];
+    sample_rates?: number[];
+};
+
+export type CiyuanModel3DSpec = {
+    min_images: number;
+    max_images: number;
+    prompt_optional?: boolean;
+    qualities?: string[];
+    default_quality?: string;
+    smoothness?: string[];
+    default_smoothness?: string;
+    textures?: string[];
+    default_texture?: string;
+    views?: string[];
+    formats?: string[];
+};
+
+export function isModel3DPromptOptional(modelName: string, spec?: CiyuanModel3DSpec): boolean {
+    if (typeof spec?.prompt_optional === "boolean") return spec.prompt_optional;
+    return modelName.trim() === "Seed3D-3.0" || Boolean(spec);
+}
+
+export function getModel3DMinImages(_modelName: string, spec?: CiyuanModel3DSpec): number {
+    return typeof spec?.min_images === "number" && spec.min_images >= 0 ? spec.min_images : 1;
+}
+
+export function getModel3DMaxImages(_modelName: string, spec?: CiyuanModel3DSpec): number {
+    return typeof spec?.max_images === "number" && spec.max_images > 0 ? spec.max_images : 6;
+}
 
 export type CiyuanModel = {
     id: string;
@@ -40,6 +96,8 @@ export type CiyuanModel = {
     icon?: string;
     image?: CiyuanImageSpec;
     video?: CiyuanVideoSpec;
+    audio?: CiyuanAudioSpec;
+    model3d?: CiyuanModel3DSpec;
 };
 
 export type CiyuanTextModel = {
@@ -128,6 +186,14 @@ export function getCiyuanCatalog(): CiyuanModel[] {
 
 export function getCiyuanModel(id: string) {
     return catalog.find((model) => model.id === id);
+}
+
+export function getCiyuanAudioMode(modelId: string): "music" | "tts" | undefined {
+    return getCiyuanModel(modelId)?.audio?.mode;
+}
+
+export function getCiyuanAudioModels(mode?: "music" | "tts"): CiyuanModel[] {
+    return catalog.filter((model) => model.capability === "audio" && (!mode || model.audio?.mode === mode));
 }
 
 export function imageTransport(model: string) {

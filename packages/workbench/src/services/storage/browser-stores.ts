@@ -6,7 +6,7 @@ export const pluginVideoTaskStore = "plugin_video_tasks";
 export const browserStores: Record<string, string> = {
     state: "app_state", projects: "projects_v1", works: "works", preferences: "device_preferences",
     images: "image_files", previews: "image_previews", media: "media_files",
-    imageRecords: "image_generation_logs", videoRecords: "video_generation_logs", audioRecords: "audio_generation_logs", agentRecords: "create_agent_records", chats: "agent_chat", promptCache: "prompt_cache",
+    imageRecords: "image_generation_logs", videoRecords: "video_generation_logs", audioRecords: "audio_generation_logs", model3dRecords: "model3d_generation_logs", agentRecords: "create_agent_records", chats: "agent_chat", promptCache: "prompt_cache",
 };
 
 export const localforageBlobProbe = "local-forage-detect-blob-support";

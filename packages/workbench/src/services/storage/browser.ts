@@ -114,7 +114,7 @@ export function createBrowserStorage(): StorageAdapter {
         },
         preferences,
         images, previews: app("previews"), media,
-        imageRecords: app("imageRecords"), videoRecords: app("videoRecords"), audioRecords: app("audioRecords"),
+        imageRecords: app("imageRecords"), videoRecords: app("videoRecords"), audioRecords: app("audioRecords"), model3dRecords: app("model3dRecords"),
         agentRecords: app("agentRecords") as StorageCollection,
         chats: createBrowserChats(chats, projects),
         installArchive: installBrowserArchive({ projects, works, chats, preferences, images, media, pluginFiles }),

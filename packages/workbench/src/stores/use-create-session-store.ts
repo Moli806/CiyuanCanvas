@@ -43,8 +43,8 @@ function scheduleRefresh() {
 function subscribeStorage() {
     if (subscribed) return;
     subscribed = true;
-    for (const collection of [storage.imageRecords, storage.videoRecords, storage.audioRecords, storage.agentRecords]) {
-        collection.subscribe?.(scheduleRefresh);
+    for (const collection of [storage.imageRecords, storage.videoRecords, storage.audioRecords, storage.model3dRecords, storage.agentRecords]) {
+        collection?.subscribe?.(scheduleRefresh);
     }
     subscribeCreateSessionsChanged(scheduleRefresh);
 }

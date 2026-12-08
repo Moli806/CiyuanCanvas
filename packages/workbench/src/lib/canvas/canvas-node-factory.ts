@@ -67,6 +67,8 @@ export function buildAudioGenerationMetadata(config: AiConfig): CanvasNodeMetada
         audioVoice: config.audioVoice,
         audioFormat: config.audioFormat,
         audioSpeed: config.audioSpeed,
+        audioDuration: config.audioDuration,
+        audioSampleRate: config.audioSampleRate,
         audioInstructions: config.audioInstructions,
     };
 }

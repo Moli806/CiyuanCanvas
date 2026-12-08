@@ -4,7 +4,8 @@ import type { AiConfig } from "@workbench/stores/use-config-store";
 export const runtimeOptionKeys = [
     "quality", "size", "count", "background",
     "vquality", "videoSeconds", "videoGenerateAudio", "videoWatermark", "videoMode",
-    "audioVoice", "audioFormat", "audioSpeed",
+    "audioVoice", "audioFormat", "audioSpeed", "audioDuration", "audioSampleRate",
+    "model3dQuality", "model3dSmoothness", "model3dTexture", "model3dFormat",
 ] as const;
 
 export type RuntimeOptionKey = (typeof runtimeOptionKeys)[number];

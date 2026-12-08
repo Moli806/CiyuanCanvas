@@ -7,9 +7,10 @@ import { useLocation, useSearchParams } from "react-router-dom";
 
 import type { CanvasAssetInput } from "@infinite-canvas/plugin-sdk";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
-import type { StoredOutputAudio, StoredOutputImage, StoredOutputVideo } from "@infinite-canvas/shared/sync-records";
+import type { StoredOutputAudio, StoredOutputImage, StoredOutputModel3D, StoredOutputVideo } from "@infinite-canvas/shared/sync-records";
 import { CiyuanCreateShortcuts } from "@workbench/ciyuan/create-shortcuts";
-import { getCiyuanModel, usesSourceVideoDuration } from "@workbench/ciyuan/catalog";
+import { getCiyuanAudioMode, getCiyuanModel, getModel3DMaxImages, getModel3DMinImages, isImagePromptOptional, isModel3DPromptOptional, usesSourceVideoDuration } from "@workbench/ciyuan/catalog";
+import { validateModel3DViews } from "@workbench/ciyuan/model3d-spec";
 import { resumeImageAttempts } from "@workbench/ciyuan/image-attempts";
 import { CiyuanPromptOptimizerDialog } from "@workbench/ciyuan/prompt-optimizer-dialog";
 import { isSameOriginUrl } from "@workbench/ciyuan/session";
@@ -37,7 +38,7 @@ import { takeCreateDraft } from "@workbench/services/create/draft";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
 import { greeting } from "@workbench/lib/greeting";
-import { createSessionId, createSessions, mergeSessions, sessionIdOf, sessionLogs, type AudioLog, type CreateKind, type CreateLog, type CreateMode, type ImageLog, type VideoLog } from "@workbench/services/create/logs";
+import { createSessionId, createSessions, mergeSessions, sessionIdOf, sessionLogs, type AudioLog, type CreateLog, type CreateMode, type ImageLog, type Model3DLog, type VideoLog } from "@workbench/services/create/logs";
 import { agentSession, type CreateAgentItem } from "@workbench/services/create/agent-logs";
 import { useCreateGeneration } from "./use-create-generation";
 import { useCreateAgent } from "./use-create-agent";
@@ -50,6 +51,7 @@ const PRESET_PROMPTS = [
     "画一张赛博朋克城市夜景海报，霓虹灯与雨后街道",
     "设计一张极简风格的音乐节海报，大面积留白",
     "生成一个 10 秒的产品展示短片，镜头缓慢推进",
+    "写一首轻快的夏日吉他流行歌，温暖明快适合短视频配乐",
     "写一段温暖自然的中文旁白，介绍一杯手冲咖啡",
     "为我的咖啡品牌设计一套视觉方案，先出 4 张方向图",
     "规划一个三幕短片的故事大纲和分镜清单",
@@ -60,9 +62,19 @@ const AUDIO_REFERENCE_MAX_BYTES = 20 << 20;
 const VIDEO_REFERENCE_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime"]);
 const AUDIO_REFERENCE_TYPES = new Set(["audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/wave", "audio/mp4", "audio/x-m4a", "audio/m4a", "audio/ogg", "application/ogg"]);
 
-function parseCreateMode(raw: string | null, hasAudio: boolean): CreateMode | null {
+function resolveAudioCreateMode(hasMusic: boolean, hasSpeech: boolean, modelName?: string): CreateMode {
+    const mode = modelName ? getCiyuanAudioMode(modelName) : undefined;
+    if (mode === "music") return hasMusic ? "music" : hasSpeech ? "speech" : "image";
+    if (mode === "tts") return hasSpeech ? "speech" : hasMusic ? "music" : "image";
+    return hasMusic ? "music" : hasSpeech ? "speech" : "image";
+}
+
+function parseCreateMode(raw: string | null, hasMusic: boolean, hasSpeech: boolean, hasModel3D: boolean): CreateMode | null {
     if (raw === "image" || raw === "video" || raw === "agent") return raw;
-    if (raw === "audio") return hasAudio ? "audio" : "image";
+    if (raw === "music") return hasMusic ? "music" : hasSpeech ? "speech" : "image";
+    if (raw === "speech") return hasSpeech ? "speech" : hasMusic ? "music" : "image";
+    if (raw === "audio") return resolveAudioCreateMode(hasMusic, hasSpeech);
+    if (raw === "model3d" || raw === "3d") return hasModel3D ? "model3d" : "image";
     return null;
 }
 
@@ -72,7 +84,11 @@ export default function CreatePage() {
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const location = useLocation();
     const [searchParams, setSearchParams] = useSearchParams();
-    const hasAudioModels = selectableModelsByCapability(effectiveConfig, "audio").length > 0;
+    const audioModels = selectableModelsByCapability(effectiveConfig, "audio");
+    const hasMusicModels = audioModels.some((id) => getCiyuanAudioMode(modelOptionName(id)) === "music");
+    const hasSpeechModels = audioModels.some((id) => getCiyuanAudioMode(modelOptionName(id)) === "tts");
+    const hasAudioModels = hasMusicModels || hasSpeechModels;
+    const hasModel3DModels = selectableModelsByCapability(effectiveConfig, "model3d").length > 0;
     const modeParam = searchParams.get("mode") ?? searchParams.get("type");
     const sessionParam = searchParams.get("session");
     const promptParam = searchParams.get("prompt");
@@ -80,10 +96,11 @@ export default function CreatePage() {
 
     const [logs, setLogs] = useState<CreateLog[]>([]);
     const [activeSessionId, setActiveSessionId] = useState<string>(() => sessionParam || createSessionId());
-    const [type, setType] = useState<CreateMode>(() => parseCreateMode(modeParam, hasAudioModels) ?? "image");
+    const [type, setType] = useState<CreateMode>(() => parseCreateMode(modeParam, hasMusicModels, hasSpeechModels, hasModel3DModels) ?? "image");
     const [prompt, setPrompt] = useState("");
     const [videoReferences, setVideoReferences] = useState<ReferenceVideo[]>([]);
     const [audioReferences, setAudioReferences] = useState<ReferenceAudio[]>([]);
+    const [model3dViews, setModel3dViews] = useState<string[]>([]);
     const [loaded, setLoaded] = useState(false);
     const appliedPrompt = useRef<string | null>(null);
     const appliedModeParam = useRef<string | null>(null);
@@ -101,15 +118,45 @@ export default function CreatePage() {
     const { preview, open: openPreview } = useGroupedImagePreview();
     const addVideoReferenceFiles = (files: File[]) => {
         if (!files.length) return;
+        if (type === "music" || type === "speech" || type === "audio") {
+            toast.warning("当前音频/音乐模式不支持上传参考图。", workbenchMessageOptions.warning);
+            return;
+        }
         if (type === "video" && videoLimits.images === 0) {
             toast.warning("当前模型不支持上传图片，请上传视频。", workbenchMessageOptions.warning);
+            return;
+        }
+        if (type === "model3d") {
+            const hasVideoOrAudio = files.some((file) => file.type.startsWith("video/") || file.type.startsWith("audio/") || /\.(mp4|webm|mov|mp3|wav|m4a|ogg)$/i.test(file.name));
+            const images = files.filter((file) => (file.type ? file.type.startsWith("image/") : !/\.(mp4|webm|mov|mp3|wav|m4a|ogg|txt|md|json|glb)$/i.test(file.name)));
+            if (hasVideoOrAudio || images.length !== files.length) {
+                toast.warning("当前 3D 模型仅支持上传 1–6 张图片，不支持视频、音频或其他文件。", workbenchMessageOptions.warning);
+            }
+            if (!images.length) return;
+            const room = Math.max(0, model3dMaxImages - references.length);
+            if (room <= 0) {
+                toast.warning(`当前 3D 模型最多支持 ${model3dMaxImages} 张图片。`, workbenchMessageOptions.warning);
+                return;
+            }
+            if (images.length > room) {
+                toast.warning(`当前 3D 模型最多支持 ${model3dMaxImages} 张图片，超出部分已跳过。`, workbenchMessageOptions.warning);
+            }
+            void addReferenceFiles(images.slice(0, room), pageAbort());
             return;
         }
         void addReferenceFiles(files, pageAbort());
     };
     useReferencePaste(addVideoReferenceFiles, () => {
+        if (type === "music" || type === "speech" || type === "audio") {
+            toast.warning("当前音频/音乐模式不支持上传参考图。", workbenchMessageOptions.warning);
+            return;
+        }
         if (type === "video" && videoLimits.images === 0) {
             toast.warning("当前模型不支持上传图片，请上传视频。", workbenchMessageOptions.warning);
+            return;
+        }
+        if (type === "model3d" && references.length >= model3dMaxImages) {
+            toast.warning(`当前 3D 模型最多支持 ${model3dMaxImages} 张图片。`, workbenchMessageOptions.warning);
             return;
         }
         void pasteReferenceImages(pageAbort());
@@ -142,18 +189,37 @@ export default function CreatePage() {
     const contextWindow = findGroupModel(effectiveConfig, effectiveConfig.textModel)?.model?.agentSettings?.contextWindow;
     const running = Boolean(generation.runningSessions[activeSessionId]) || Boolean(agent.runningSession);
 
+    const activeImageModelName = modelOptionName((type === "image" ? workbenchModel : "") || generationConfig.imageModel || generationConfig.model);
+    const imageSpec = getCiyuanModel(activeImageModelName)?.image;
+    const imagePromptOptional = Boolean(type === "image" && isImagePromptOptional(activeImageModelName, imageSpec));
     const activeVideoModelName = modelOptionName((type === "video" ? workbenchModel : "") || generationConfig.videoModel || generationConfig.model);
     const videoSpec = getCiyuanModel(activeVideoModelName)?.video;
     const framesMode = Boolean(type === "video" && videoSpec?.frames && generationConfig.videoMode !== "reference");
     const videoLimits = useMemo(() => getVideoReferenceLimits(videoSpec, framesMode), [videoSpec, framesMode]);
+    const activeModel3DModelName = modelOptionName((type === "model3d" ? workbenchModel : "") || generationConfig.model3dModel || generationConfig.model);
+    const model3dSpec = getCiyuanModel(activeModel3DModelName)?.model3d;
+    const model3dPromptOptional = Boolean(type === "model3d" && isModel3DPromptOptional(activeModel3DModelName, model3dSpec));
+    const model3dMinImages = getModel3DMinImages(activeModel3DModelName, model3dSpec);
+    const model3dMaxImages = getModel3DMaxImages(activeModel3DModelName, model3dSpec);
+    const handleModel3DViewChange = useCallback((index: number, view: string) => {
+        setModel3dViews((current) => {
+            const next = [...current];
+            next[index] = view;
+            return next;
+        });
+    }, []);
 
     const applySessionMode = useCallback((id: string) => {
         if (agent.threads.some((thread) => thread.id === id)) setType("agent");
         else {
             const target = sessionLogs(logs, id)[0];
-            if (target) setType(target.kind === "audio" && !hasAudioModels ? "image" : target.kind);
+            if (target) {
+                setType(target.kind === "audio"
+                    ? resolveAudioCreateMode(hasMusicModels, hasSpeechModels, modelOptionName(target.config.audioModel || target.model))
+                    : target.kind);
+            }
         }
-    }, [agent.threads, hasAudioModels, logs]);
+    }, [agent.threads, hasMusicModels, hasSpeechModels, logs]);
 
     useLayoutEffect(() => {
         const controller = new AbortController();
@@ -170,28 +236,34 @@ export default function CreatePage() {
     }, []);
 
     useEffect(() => {
-        if (!hasAudioModels && type === "audio") {
+        if (type === "music" && !hasMusicModels) {
+            setType(hasSpeechModels ? "speech" : "image");
+        } else if (type === "speech" && !hasSpeechModels) {
+            setType(hasMusicModels ? "music" : "image");
+        } else if (type === "audio") {
+            setType(resolveAudioCreateMode(hasMusicModels, hasSpeechModels));
+        } else if (type === "model3d" && !hasModel3DModels) {
             setType("image");
         }
-    }, [hasAudioModels, type]);
+    }, [hasMusicModels, hasSpeechModels, hasModel3DModels, type]);
 
     useEffect(() => {
         if (!modeParam) {
             appliedModeParam.current = null;
             return;
         }
-        const parsed = parseCreateMode(modeParam, hasAudioModels);
+        const parsed = parseCreateMode(modeParam, hasMusicModels, hasSpeechModels, hasModel3DModels);
         const modeKey = `${location.key}|${modeParam}`;
         if (parsed && appliedModeParam.current !== modeKey) {
             appliedModeParam.current = modeKey;
             setType(parsed);
         }
-    }, [location.key, modeParam, hasAudioModels]);
+    }, [location.key, modeParam, hasMusicModels, hasSpeechModels, hasModel3DModels]);
 
     useEffect(() => {
         const pending = takeCreateDraft();
         if (!pending) return;
-        if (pending.type) setType(pending.type === "audio" && !hasAudioModels ? "image" : pending.type);
+        if (pending.type) setType(pending.type === "audio" ? resolveAudioCreateMode(hasMusicModels, hasSpeechModels) : pending.type);
         if (!pending.files.length) return;
         setReferenceFilesReady(false);
         void addReferenceFiles(pending.files, pageAbort()).finally(() => {
@@ -217,12 +289,14 @@ export default function CreatePage() {
             readGenerationRecords<ImageLog>("image", controller.signal),
             readGenerationRecords<VideoLog>("video", controller.signal),
             readGenerationRecords<AudioLog>("audio", controller.signal),
-        ]).then(([images, videos, audios]) => {
+            readGenerationRecords<Model3DLog>("model3d", controller.signal),
+        ]).then(([images, videos, audios, model3ds]) => {
             if (controller.signal.aborted) return;
             const merged: CreateLog[] = [
                 ...images.map((log) => ({ ...log, kind: "image" as const })),
                 ...videos.map((log) => ({ ...log, kind: "video" as const })),
                 ...audios.map((log) => ({ ...log, kind: "audio" as const })),
+                ...model3ds.map((log) => ({ ...log, kind: "model3d" as const })),
             ];
             setLogs((current) => {
                 const next = new Map<string, CreateLog>();
@@ -246,7 +320,7 @@ export default function CreatePage() {
         appliedPrompt.current = promptParam;
         setPrompt(promptParam);
         const requestedType = searchParams.get("mode") ?? searchParams.get("type");
-        const nextMode = parseCreateMode(requestedType, hasAudioModels);
+        const nextMode = parseCreateMode(requestedType, hasMusicModels, hasSpeechModels, hasModel3DModels);
         if (nextMode) setType(nextMode);
         const next = new URLSearchParams(searchParams);
         next.delete("prompt");
@@ -269,7 +343,8 @@ export default function CreatePage() {
         }
         const next = new URLSearchParams(searchParams);
         next.set("session", id);
-        if (next.get("mode") === "audio" && !hasAudioModels) next.set("mode", "image");
+        if ((next.get("mode") === "audio" || next.get("mode") === "music" || next.get("mode") === "speech") && !hasAudioModels) next.set("mode", "image");
+        if ((next.get("mode") === "model3d" || next.get("mode") === "3d") && !hasModel3DModels) next.set("mode", "image");
         setSearchParams(next, { replace: true });
         // 创作页没有指定对话时保留地址栏中的 mode/model/handoff 参数，只补全 session。
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -290,6 +365,12 @@ export default function CreatePage() {
         const key = `${type}|${activeVideoModelName}|${framesMode}`;
         const previous = limitsKeyRef.current;
         limitsKeyRef.current = key;
+        if (type === "model3d" && references.length > model3dMaxImages) {
+            setReferences(references.slice(0, model3dMaxImages));
+            setModel3dViews((current) => current.slice(0, model3dMaxImages));
+            toast.warning(`当前 3D 模型最多支持 ${model3dMaxImages} 张图片，已自动裁剪多余参考图。`, workbenchMessageOptions.warning);
+            return;
+        }
         if (previous === key || type !== "video") return;
         let nextImages = references.slice(0, videoLimits.images);
         let nextVideos = videoReferences.slice(0, videoLimits.videos);
@@ -312,6 +393,10 @@ export default function CreatePage() {
     }, [type, activeVideoModelName, framesMode, videoLimits, references, videoReferences, audioReferences, setReferences]);
 
     const addVideoFiles = async (files: File[]) => {
+        if (type === "model3d") {
+            toast.warning("当前 3D 模型仅支持上传 1–6 张图片，不支持上传视频。", workbenchMessageOptions.warning);
+            return;
+        }
         if (type !== "video") return;
         const valid = files.filter((file) => VIDEO_REFERENCE_TYPES.has(file.type) || /\.(mp4|webm|mov)$/i.test(file.name));
         if (valid.length !== files.length) toast.warning("仅支持 MP4、WebM 或 MOV 格式的参考视频。", workbenchMessageOptions.warning);
@@ -348,6 +433,10 @@ export default function CreatePage() {
     };
 
     const addAudioFiles = async (files: File[]) => {
+        if (type === "model3d") {
+            toast.warning("当前 3D 模型仅支持上传 1–6 张图片，不支持上传音频。", workbenchMessageOptions.warning);
+            return;
+        }
         if (type !== "video") return;
         const valid = files.filter((file) => AUDIO_REFERENCE_TYPES.has(file.type) || /\.(mp3|wav|m4a|ogg)$/i.test(file.name));
         if (valid.length !== files.length) toast.warning("仅支持 MP3、WAV、M4A 或 OGG 格式的参考音频。", workbenchMessageOptions.warning);
@@ -373,7 +462,7 @@ export default function CreatePage() {
         setAudioReferences((current) => [...current, ...added]);
     };
 
-    const runGeneration = async (kind: CreateKind, text: string, onStarted?: () => void) => {
+    const runGeneration = async (kind: Exclude<CreateMode, "agent">, text: string, onStarted?: () => void) => {
         touched.current = true;
         if (kind === "image") {
             await generation.generateImage({ prompt: text, sessionId: activeSessionId, references, onStarted });
@@ -386,8 +475,28 @@ export default function CreatePage() {
                 audios: audioReferences,
                 onStarted,
             });
+        } else if (kind === "model3d") {
+            const viewCheck = validateModel3DViews(model3dViews, references.length, model3dSpec?.views);
+            if (viewCheck.error) {
+                toast.warning(viewCheck.error, workbenchMessageOptions.warning);
+                return;
+            }
+            await generation.generateModel3D({
+                prompt: text,
+                sessionId: activeSessionId,
+                references,
+                views: model3dViews.slice(0, references.length),
+                onStarted,
+                overrides: workbenchModel ? { model3dModel: workbenchModel } : undefined,
+            });
         } else {
-            await generation.generateAudio({ prompt: text, sessionId: activeSessionId, references: [], onStarted });
+            await generation.generateAudio({
+                prompt: text,
+                sessionId: activeSessionId,
+                references: [],
+                onStarted,
+                overrides: workbenchModel ? { audioModel: workbenchModel } : undefined,
+            });
         }
     };
 
@@ -395,19 +504,49 @@ export default function CreatePage() {
         if (!agentThread) return;
         const input = item.input && typeof item.input === "object" && "prompt" in item.input ? (item.input as { prompt?: unknown }).prompt : "";
         const text = typeof input === "string" ? input.trim() : "";
-        if (!text) return;
-        const kind = item.toolName === "generate_video" ? "video" : item.toolName === "generate_audio" ? "audio" : "image";
+        const isMusic = item.toolName === "generate_music";
+        const isSpeech = item.toolName === "generate_speech";
+        const isLegacyAudio = item.toolName === "generate_audio";
+        const isModel3D = item.toolName === "generate_3d";
+        const kind = item.toolName === "generate_video" ? "video" : isModel3D ? "model3d" : isMusic || isSpeech || isLegacyAudio ? "audio" : "image";
+        if (!text && kind !== "model3d") return;
+        const resolvedOverrides = { ...overrides };
+        if (kind === "audio" && !resolvedOverrides.audioModel && (isMusic || isSpeech)) {
+            const targetMode = isMusic ? "music" : "tts";
+            const matchedAudio = audioModels.find((id) => getCiyuanAudioMode(modelOptionName(id)) === targetMode);
+            if (matchedAudio) resolvedOverrides.audioModel = matchedAudio;
+        }
+        const agentRefs = item.references ?? [];
+        const rawViews = isModel3D && item.input && typeof item.input === "object" && Array.isArray((item.input as { views?: unknown }).views)
+            ? ((item.input as { views?: unknown[] }).views ?? []).map((view) => (typeof view === "string" ? view : "auto"))
+            : undefined;
+        if (kind === "model3d") {
+            const mName = modelOptionName(resolvedOverrides.model3dModel || generationConfig.model3dModel || generationConfig.model);
+            const mSpec = getCiyuanModel(mName)?.model3d;
+            const minImg = getModel3DMinImages(mName, mSpec);
+            const maxImg = getModel3DMaxImages(mName, mSpec);
+            if (agentRefs.length < minImg || agentRefs.length > maxImg) {
+                toast.warning(`当前 3D 模型需要 ${minImg}–${maxImg} 张参考图，请先上传或生成参考图。`, workbenchMessageOptions.warning);
+                return;
+            }
+            const viewCheck = validateModel3DViews(rawViews ?? [], agentRefs.length, mSpec?.views);
+            if (viewCheck.error) {
+                toast.warning(viewCheck.error, workbenchMessageOptions.warning);
+                return;
+            }
+        }
         touched.current = true;
         const patch = (updater: (current: Extract<CreateAgentItem, { role: "tool" }>) => Extract<CreateAgentItem, { role: "tool" }>) => agent.patchItem(agentThread.id, item.id, (current) => current.role === "tool" ? updater(current) : current);
         patch((current) => ({ ...current, status: "generating" }));
         let logId: string | undefined;
         const options = {
-            prompt: text, sessionId: agentThread.id, references: item.references ?? [], overrides,
+            prompt: text, sessionId: agentThread.id, references: agentRefs, views: rawViews, overrides: resolvedOverrides,
             onLog: (log: CreateLog) => { logId = log.id; patch((current) => ({ ...current, logId: log.id })); },
         };
         try {
             if (kind === "image") await generation.generateImage(options);
             else if (kind === "video") await generation.generateVideo(options);
+            else if (kind === "model3d") await generation.generateModel3D(options);
             else await generation.generateAudio(options);
             if (!logId) {
                 patch((current) => ({ ...current, status: "waiting" }));
@@ -415,21 +554,23 @@ export default function CreatePage() {
             }
             const stored = pageSignal.current.signal.aborted ? null : kind === "image" ? await storage.imageRecords.getItem<ImageLog>(logId)
                 : kind === "video" ? await storage.videoRecords.getItem<VideoLog>(logId)
-                    : await storage.audioRecords.getItem<AudioLog>(logId);
+                    : kind === "model3d" ? await storage.model3dRecords?.getItem<Model3DLog>(logId)
+                        : await storage.audioRecords.getItem<AudioLog>(logId);
             const image = kind === "image" ? (stored as ImageLog | null)?.images?.[0] : undefined;
-            const label = kind === "image" ? "图片" : kind === "video" ? "视频" : "音频";
+            const label = kind === "image" ? "图片" : kind === "video" ? "视频" : kind === "model3d" ? "3D 模型" : isMusic ? "音乐" : isSpeech ? "语音" : "音频";
             const imageLog = stored as ImageLog | null;
             const videoLog = stored as VideoLog | null;
             const audioLog = stored as AudioLog | null;
-            const completed = kind === "image" ? Boolean(imageLog?.images.length) : kind === "video" ? Boolean(videoLog?.video) : Boolean(audioLog?.audio);
+            const model3dLog = stored as Model3DLog | null;
+            const completed = kind === "image" ? Boolean(imageLog?.images.length) : kind === "video" ? Boolean(videoLog?.video) : kind === "model3d" ? Boolean(model3dLog?.model3d) : Boolean(audioLog?.audio);
             const failureMessage = kind === "image"
                 ? imageLog?.slots.flatMap((slot) => slot.error ? [slot.error] : [])[0]
-                : kind === "video" ? videoLog?.error : audioLog?.error;
-            const failed = kind === "image" ? imageLog?.status === "failed" || (Boolean(failureMessage) && !imageLog?.images.length) : videoLog?.status === "failed" || audioLog?.status === "failed";
+                : kind === "video" ? videoLog?.error : kind === "model3d" ? model3dLog?.error : audioLog?.error;
+            const failed = kind === "image" ? imageLog?.status === "failed" || (Boolean(failureMessage) && !imageLog?.images.length) : videoLog?.status === "failed" || audioLog?.status === "failed" || model3dLog?.status === "failed";
             // 先把卡片状态落盘，再启动续跑；续跑会以当前会话为快照，晚到的状态更新会被旧快照覆盖。
             patch((current) => ({ ...current, status: "done" }));
             if (!pageSignal.current.signal.aborted && (completed || failed)) {
-                const nextRefs = completed && image ? [{ id: image.id, name: "生成结果.png", type: image.mimeType, storageKey: image.storageKey, ...(image.storageKey ? {} : { dataUrl: image.dataUrl }) }] : item.references ?? [];
+                const nextRefs = completed && image ? [{ id: image.id, name: "生成结果.png", type: image.mimeType, storageKey: image.storageKey, ...(image.storageKey ? {} : { dataUrl: image.dataUrl }) }] : agentRefs;
                 const note = completed
                     ? `用户已确认并完成了这次${label}生成，结果已写入创作记录${image ? "，生成结果已作为参考图带入" : ""}。请继续执行规划中的后续步骤；需要继续生成时直接创建新的待确认卡片。`
                     : `用户确认了这次${label}生成，但生成失败了${failureMessage ? `：${failureMessage}` : ""}。请向用户说明原因并给出可执行的下一步（调整参数、更换模型或重试）；需要重试时重新创建待确认卡片，不要声称已经生成。`;
@@ -456,12 +597,24 @@ export default function CreatePage() {
         setReferences([]);
         setVideoReferences([]);
         setAudioReferences([]);
+        setModel3dViews([]);
     };
 
     const generate = () => {
         if (running || unavailableModel) return;
-        const promptOptional = type === "video" && Boolean(videoSpec?.prompt_optional);
+        const promptOptional = (type === "video" && Boolean(videoSpec?.prompt_optional)) || imagePromptOptional || model3dPromptOptional;
         if (!prompt.trim() && !promptOptional) return;
+        if (type === "model3d") {
+            if (references.length < model3dMinImages || references.length > model3dMaxImages) {
+                toast.warning(`当前 3D 模型需要上传 ${model3dMinImages}–${model3dMaxImages} 张图片。`, workbenchMessageOptions.warning);
+                return;
+            }
+            const viewCheck = validateModel3DViews(model3dViews, references.length, model3dSpec?.views);
+            if (viewCheck.error) {
+                toast.warning(viewCheck.error, workbenchMessageOptions.warning);
+                return;
+            }
+        }
         const effectivePrompt = promptOptional ? "" : prompt;
         if (type === "agent") {
             touched.current = true;
@@ -526,6 +679,17 @@ export default function CreatePage() {
     };
 
     const downloadAudio = async (audio: StoredOutputAudio) => {
+        if (!audio.storageKey && audio.url && isSameOriginUrl(audio.url)) {
+            const extension = mime.getExtension(audio.mimeType || "") || "mp3";
+            const link = document.createElement("a");
+            link.href = audio.url;
+            link.download = `audio-${audio.id.slice(0, 8)}.${extension}`;
+            link.rel = "noopener";
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            return;
+        }
         const signal = pageAbort();
         try {
             const blob = await readMediaBlob(audio.storageKey, audio.url, { signal });
@@ -560,15 +724,49 @@ export default function CreatePage() {
         }
     };
 
+    const downloadModel3D = async (model3d: StoredOutputModel3D, title?: string) => {
+        const baseName = title ? title.replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) : "";
+        const filename = `${baseName || `model3d-${model3d.id.slice(0, 8)}`}.glb`;
+        if (!model3d.storageKey && model3d.url && isSameOriginUrl(model3d.url)) {
+            const link = document.createElement("a");
+            link.href = model3d.url;
+            link.download = filename;
+            link.rel = "noopener";
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            return;
+        }
+        const signal = pageAbort();
+        try {
+            const blob = await readMediaBlob(model3d.storageKey, model3d.url, { signal });
+            signal.throwIfAborted();
+            saveAs(blob, filename);
+        } catch {
+            if (!signal.aborted) toast.error("3D 模型暂时无法下载，请重试。", workbenchMessageOptions.error);
+        }
+    };
+
     const addReference = async (image: StoredOutputImage) => {
+        if (type === "model3d" && references.length >= model3dMaxImages) {
+            toast.warning(`当前 3D 模型最多支持 ${model3dMaxImages} 张图片。`, workbenchMessageOptions.warning);
+            return;
+        }
         const accepted = await acceptReferences([{ id: nanoid(), name: "生成结果.png", type: image.mimeType || "image/png", dataUrl: image.dataUrl, storageKey: image.storageKey }], pageAbort(), "append");
         if (accepted) toast.success("已加入参考图", workbenchMessageOptions.success);
     };
 
     const insertPickedAsset = async (payload: CanvasAssetInput, signal: AbortSignal) => {
         if (payload.kind === "text") {
-            if (type === "video" && videoSpec?.prompt_optional) {
-                toast.warning("当前模型无需输入提示词，请上传或选择视频资产。", workbenchMessageOptions.warning);
+            if ((type === "video" && videoSpec?.prompt_optional) || imagePromptOptional || model3dPromptOptional) {
+                toast.warning(
+                    model3dPromptOptional
+                        ? "当前 3D 模型无需输入提示词，请上传或选择 1–6 张图片资产。"
+                        : imagePromptOptional
+                          ? "当前模型无需输入提示词，请上传或选择需要超清的图片资产。"
+                          : "当前模型无需输入提示词，请上传或选择视频资产。",
+                    workbenchMessageOptions.warning,
+                );
                 return false;
             }
             setPrompt(payload.content);
@@ -579,10 +777,18 @@ export default function CreatePage() {
                 toast.warning("当前模型不支持上传图片，请上传或选择视频资产。", workbenchMessageOptions.warning);
                 return false;
             }
+            if (type === "model3d" && references.length >= model3dMaxImages) {
+                toast.warning(`当前 3D 模型最多支持 ${model3dMaxImages} 张图片。`, workbenchMessageOptions.warning);
+                return false;
+            }
             await acceptReferences([{ id: nanoid(), name: payload.title, type: payload.mimeType, dataUrl: payload.url, storageKey: payload.storageKey }], pageAbort(), "append");
             return;
         }
         if (payload.kind === "video") {
+            if (type === "model3d") {
+                toast.warning("当前 3D 模型仅支持上传 1–6 张图片，不支持使用视频资产。", workbenchMessageOptions.warning);
+                return false;
+            }
             if (type !== "video" || videoLimits.videos <= 0) {
                 toast.warning("请先切换到支持参考视频的模型，再插入视频资产。", workbenchMessageOptions.warning);
                 return false;
@@ -627,14 +833,17 @@ export default function CreatePage() {
             setVideoReferences((current) => [...current, nextVideo]);
             return;
         }
-        toast.warning("创作页暂不支持直接使用音频资产。", workbenchMessageOptions.warning);
+        toast.warning(type === "model3d" ? "当前 3D 模型仅支持上传 1–6 张图片，不支持使用音频资产。" : "创作页暂不支持直接使用音频资产。", workbenchMessageOptions.warning);
         return false;
     };
 
     const reuse = async (log: CreateLog) => {
-        setType(log.kind === "audio" && !hasAudioModels ? "image" : log.kind);
+        setType(log.kind === "audio"
+            ? resolveAudioCreateMode(hasMusicModels, hasSpeechModels, modelOptionName(log.config.audioModel || log.model))
+            : log.kind);
         setPrompt(log.prompt);
         await acceptReferences(log.references, pageAbort(), "replace");
+        setModel3dViews(log.kind === "model3d" ? (log.views ?? []) : []);
         if (log.kind === "video") {
             setVideoReferences(log.videoReferences ?? []);
             setAudioReferences(log.audioReferences ?? []);
@@ -647,7 +856,9 @@ export default function CreatePage() {
     const regenerate = async (log: CreateLog) => {
         if (running) return;
         touched.current = true;
-        setType(log.kind === "audio" && !hasAudioModels ? "image" : log.kind);
+        setType(log.kind === "audio"
+            ? resolveAudioCreateMode(hasMusicModels, hasSpeechModels, modelOptionName(log.config.audioModel || log.model))
+            : log.kind);
         setPrompt(log.prompt);
         if (log.kind === "image") {
             await generation.generateImage({ prompt: log.prompt, sessionId: activeSessionId, references: log.references });
@@ -659,8 +870,36 @@ export default function CreatePage() {
                 videos: log.videoReferences,
                 audios: log.audioReferences,
             });
+        } else if (log.kind === "model3d") {
+            await generation.generateModel3D({
+                prompt: log.prompt,
+                sessionId: activeSessionId,
+                references: log.references,
+                views: log.views,
+                overrides: {
+                    model: log.config.model,
+                    model3dModel: log.config.model3dModel || log.model,
+                    model3dQuality: log.config.model3dQuality,
+                    model3dSmoothness: log.config.model3dSmoothness,
+                    model3dTexture: log.config.model3dTexture,
+                    model3dFormat: log.config.model3dFormat,
+                },
+            });
         } else {
-            await generation.generateAudio({ prompt: log.prompt, sessionId: activeSessionId, references: [] });
+            await generation.generateAudio({
+                prompt: log.prompt,
+                sessionId: activeSessionId,
+                references: [],
+                overrides: {
+                    model: log.config.model,
+                    audioModel: log.config.audioModel || log.model,
+                    audioVoice: log.config.audioVoice,
+                    audioFormat: log.config.audioFormat,
+                    audioSpeed: log.config.audioSpeed,
+                    audioDuration: log.config.audioDuration,
+                    audioSampleRate: log.config.audioSampleRate,
+                },
+            });
         }
     };
 
@@ -673,6 +912,7 @@ export default function CreatePage() {
         setReferences([]);
         setVideoReferences([]);
         setAudioReferences([]);
+        setModel3dViews([]);
         setSearchParams({ session: id }, { replace: true });
     };
 
@@ -687,7 +927,7 @@ export default function CreatePage() {
     const deleteSession = async (id: string) => {
         const targets = logs.filter((log) => sessionIdOf(log) === id);
         try {
-            for (const kind of ["image", "video", "audio"] as const) {
+            for (const kind of ["image", "video", "audio", "model3d"] as const) {
                 const ids = targets.filter((log) => log.kind === kind).map((log) => log.id);
                 if (ids.length) await new GenerationRecordDeletion(kind, ids).remove(pageAbort());
             }
@@ -720,6 +960,7 @@ export default function CreatePage() {
         onSaveVideo: saveVideo,
         onDownloadVideo: downloadVideo,
         onDownloadAudio: downloadAudio,
+        onDownloadModel3D: downloadModel3D,
         onReuse: (log) => void reuse(log),
         onRegenerate: (log) => void regenerate(log),
         onWaitVideo: (log) => generation.waitVideoResult(log),
@@ -735,6 +976,8 @@ export default function CreatePage() {
         references,
         videoReferences,
         audioReferences,
+        model3dViews,
+        onModel3DViewChange: handleModel3DViewChange,
         running,
         config: generationConfig,
         modelValue: workbenchModel,
@@ -745,7 +988,14 @@ export default function CreatePage() {
         onAddFiles: addVideoReferenceFiles,
         onAddVideoFiles: (files: File[]) => void addVideoFiles(files),
         onAddAudioFiles: (files: File[]) => void addAudioFiles(files),
-        onRemoveReference: (id: string) => setReferences((items) => items.filter((item) => item.id !== id)),
+        onRejectUnsupportedMedia: (message: string) => toast.warning(message, workbenchMessageOptions.warning),
+        onRemoveReference: (id: string) => {
+            const removedIndex = references.findIndex((item) => item.id === id);
+            setReferences((items) => items.filter((item) => item.id !== id));
+            if (removedIndex >= 0) {
+                setModel3dViews((current) => current.filter((_, index) => index !== removedIndex));
+            }
+        },
         onRemoveVideoReference: (id: string) => setVideoReferences((items) => items.filter((item) => item.id !== id)),
         onRemoveAudioReference: (id: string) => setAudioReferences((items) => items.filter((item) => item.id !== id)),
         onPreviewReference: (item: ReferenceImage, items: ReferenceImage[] = references) => {
@@ -776,7 +1026,7 @@ export default function CreatePage() {
         }
         const matched = matchWorkbenchModelOption(item.model_name, selectableModelsByCapability(effectiveConfig, targetMode));
         if (matched) {
-            selectModel(matched);
+            updateCreateConfig(targetMode === "video" ? "videoModel" : "imageModel", matched);
             toast.success(`已填入「${item.title}」的同款模型与提示词`, workbenchMessageOptions.success);
         } else {
             toast.info(
@@ -787,7 +1037,7 @@ export default function CreatePage() {
             );
         }
         blankScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
-    }, [effectiveConfig, selectModel, updateCreateConfig]);
+    }, [effectiveConfig, updateCreateConfig]);
 
     const composer = <CreateComposer {...composerProps} />;
 
@@ -799,7 +1049,7 @@ export default function CreatePage() {
                     <div className="mx-auto flex w-full max-w-[1000px] flex-col items-center">
                         <h2 className="text-balance text-center text-3xl font-semibold tracking-tight sm:text-[38px]">{greeting()}，今天想要创作什么？</h2>
                         <div className="mt-7 w-full"><CreateComposer {...composerProps} inline /></div>
-                        {type === "video" && videoSpec?.prompt_optional ? null : (
+                        {(type === "video" && videoSpec?.prompt_optional) || imagePromptOptional || model3dPromptOptional ? null : (
                             <div className="mt-5 flex w-full flex-wrap items-center justify-center gap-2">
                                 {PRESET_PROMPTS.map((preset) => (
                                     <button key={preset} type="button" title="点击填入输入框" aria-label={`填入提示词：${preset}`} onClick={() => setPrompt(preset)}

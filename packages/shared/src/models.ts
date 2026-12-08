@@ -1,4 +1,4 @@
-export const modelCapabilities = ["image", "video", "text", "audio"] as const;
+export const modelCapabilities = ["image", "video", "text", "audio", "model3d"] as const;
 export type ModelCapability = typeof modelCapabilities[number];
 
 export type ModelOption = {

@@ -132,8 +132,9 @@ function seedConfig(
     const video = pickKeeping("video", current.videoModel);
     const text = pickKeeping("text", current.textModel);
     const audio = pickKeeping("audio", current.audioModel);
+    const model3d = pickKeeping("model3d", current.model3dModel);
     const activeName = modelOptionName(current.model || "");
-    const activeModel = current.model && channelGroupModels.some((model) => model.name === activeName) ? encodeGroupModel("ciyuan", activeName) : image || video || text || audio;
+    const activeModel = current.model && channelGroupModels.some((model) => model.name === activeName) ? encodeGroupModel("ciyuan", activeName) : image || video || text || audio || model3d;
 
     useConfigStore.setState({
         config: {
@@ -148,6 +149,7 @@ function seedConfig(
             videoModel: video,
             textModel: text,
             audioModel: audio,
+            model3dModel: model3d,
             videoMode: managedBefore ? current.videoMode : "reference",
             proxyEnabled: false,
             systemPrompt: managedBefore ? current.systemPrompt : "",
@@ -169,6 +171,7 @@ function clearConfigToken() {
             videoModel: "",
             textModel: "",
             audioModel: "",
+            model3dModel: "",
         },
     });
 }

@@ -150,10 +150,10 @@ export function buildCiyuanMcpConfigs(endpoint: string, token?: string): CanvasM
     ].join("\n");
 
     const assistantPrompt = [
-        "请帮我连接词元画布云端 MCP（ciyuan-canvas），保留你现有的其他 MCP 配置，不要删除原有配置。",
+        "请帮我连接词元创作云端 MCP（ciyuan-canvas），保留你现有的其他 MCP 配置，不要删除原有配置。",
         `如果工具支持 JSON 格式的 mcpServers，请添加：\n${jsonConfig}`,
         `如果是 Codex CLI 的 config.toml，请添加：\n${codexToml}`,
-        "配置完成后请保持我浏览器中的词元画布打开，并先调用 canvas_get_state 确认已成功读取当前画布。",
+        "配置完成后请保持我浏览器中的词元创作打开，并先调用 canvas_get_state 确认已成功读取当前画布。",
     ].join("\n\n");
 
     return {

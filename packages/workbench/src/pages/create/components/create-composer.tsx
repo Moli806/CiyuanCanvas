@@ -7,15 +7,35 @@ import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
-import { getCiyuanModel, usesSourceVideoDuration, type CiyuanVideoSpec } from "@workbench/ciyuan/catalog";
+import { clampMusicDuration, CiyuanAudioSettingsPanel, formatCiyuanAudioSummary } from "@workbench/ciyuan/audio-settings-panel";
+import {
+    getCiyuanAudioMode,
+    getCiyuanModel,
+    getImageMaxReferences,
+    getImageMinReferences,
+    getModel3DMaxImages,
+    getModel3DMinImages,
+    isImagePromptOptional,
+    isModel3DPromptOptional,
+    usesSourceVideoDuration,
+    type CiyuanVideoSpec,
+} from "@workbench/ciyuan/catalog";
 import { CiyuanImageSettingsPanel, imageSizeLabel } from "@workbench/ciyuan/image-settings-panel";
 import { CIYUAN_PRICE_UNIT_LABELS, CiyuanModelPicker, type ModelPickerPricingContext } from "@workbench/ciyuan/model-picker";
-import { formatModelUnitPrice, formatMultiplier, formatRmb, resolveModelPrice } from "@workbench/ciyuan/pricing";
+import { CiyuanModel3DSettingsPanel, formatCiyuanModel3DSummary } from "@workbench/ciyuan/model3d-settings-panel";
+import {
+    DEFAULT_MODEL3D_VIEWS,
+    MODEL3D_VIEW_LABELS,
+    model3DQualityLabel,
+    model3DTextureLabel,
+    normalizeModel3DQuality,
+    normalizeModel3DTexture,
+    validateModel3DViews,
+} from "@workbench/ciyuan/model3d-spec";
+import { formatModelUnitPrice, formatMultiplier, formatRmb, resolveAudioCharTier, resolveModelPrice } from "@workbench/ciyuan/pricing";
 import { useCiyuanStore } from "@workbench/ciyuan/store";
 import { CiyuanVideoSettingsPanel, normalizeVideoResolutionValue, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbench/ciyuan/video-settings-panel";
-import { AudioSettingsPanel } from "@workbench/components/audio-settings-panel";
 import { ImageThumbnail } from "@workbench/components/image-thumbnail";
-import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/lib/audio-generation";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { formatDuration } from "@workbench/lib/image-utils";
 import { clampVideoSeconds, imageSizePresets } from "@workbench/lib/media-size";
@@ -31,7 +51,9 @@ const createTypes = [
     ["agent", "Agent 模式", "Agent"],
     ["image", "图片创作", "图片"],
     ["video", "视频创作", "视频"],
-    ["audio", "音频创作", "音频"],
+    ["music", "音乐创作", "音乐"],
+    ["speech", "语音创作", "语音"],
+    ["model3d", "3D 创作", "3D"],
 ] as const;
 
 type UpdateAiConfig = <K extends Exclude<keyof AiConfig, "channels">>(key: K, value: AiConfig[K]) => unknown;
@@ -58,6 +80,8 @@ export function CreateComposer({
     references,
     videoReferences = [],
     audioReferences = [],
+    model3dViews = [],
+    onModel3DViewChange,
     running,
     config,
     modelValue,
@@ -68,6 +92,7 @@ export function CreateComposer({
     onAddFiles,
     onAddVideoFiles,
     onAddAudioFiles,
+    onRejectUnsupportedMedia,
     onRemoveReference,
     onRemoveVideoReference,
     onRemoveAudioReference,
@@ -86,6 +111,8 @@ export function CreateComposer({
     references: ReferenceImage[];
     videoReferences?: ReferenceVideo[];
     audioReferences?: ReferenceAudio[];
+    model3dViews?: string[];
+    onModel3DViewChange?: (index: number, view: string) => void;
     running: boolean;
     config: AiConfig;
     modelValue?: string;
@@ -96,6 +123,7 @@ export function CreateComposer({
     onAddFiles: (files: File[]) => void;
     onAddVideoFiles?: (files: File[]) => void;
     onAddAudioFiles?: (files: File[]) => void;
+    onRejectUnsupportedMedia?: (message: string) => void;
     onRemoveReference: (id: string) => void;
     onRemoveVideoReference?: (id: string) => void;
     onRemoveAudioReference?: (id: string) => void;
@@ -119,24 +147,50 @@ export function CreateComposer({
     const autoGroups = useCiyuanStore((state) => state.autoGroups);
     const userGroup = useCiyuanStore((state) => state.user?.group);
 
-    const hasAudioModels = selectableModelsByCapability(config, "audio").length > 0;
+    const audioSelectableModels = useMemo(() => selectableModelsByCapability(config, "audio"), [config]);
+    const hasMusicModels = useMemo(
+        () => audioSelectableModels.some((id) => getCiyuanAudioMode(modelOptionName(id)) === "music"),
+        [audioSelectableModels],
+    );
+    const hasSpeechModels = useMemo(
+        () => audioSelectableModels.some((id) => getCiyuanAudioMode(modelOptionName(id)) === "tts"),
+        [audioSelectableModels],
+    );
+    const hasModel3DModels = useMemo(
+        () => selectableModelsByCapability(config, "model3d").length > 0,
+        [config],
+    );
     const visibleCreateTypes = useMemo(
-        () => (hasAudioModels ? createTypes : createTypes.filter(([value]) => value !== "audio")),
-        [hasAudioModels],
+        () => createTypes.filter(([value]) => (value === "music" ? hasMusicModels : value === "speech" ? hasSpeechModels : value === "model3d" ? hasModel3DModels : true)),
+        [hasMusicModels, hasSpeechModels, hasModel3DModels],
     );
 
-    const modelKey = type === "agent" ? "textModel" : type === "image" ? "imageModel" : type === "video" ? "videoModel" : "audioModel";
+    const isAudioType = type === "music" || type === "speech" || type === "audio";
+    const isModel3DType = type === "model3d";
+    const modelKey = type === "agent"
+        ? "textModel"
+        : type === "image"
+          ? "imageModel"
+          : type === "video"
+            ? "videoModel"
+            : isModel3DType
+              ? "model3dModel"
+              : "audioModel";
     const activeModelValue = modelValue !== undefined ? modelValue : (type === "agent" ? config.textModel : config[modelKey] || config.model);
     const activeModelName = modelOptionName(activeModelValue || "");
     const ciyuanModel = getCiyuanModel(activeModelName);
     const imageSpec = type === "image" ? ciyuanModel?.image : undefined;
     const videoSpec = type === "video" ? ciyuanModel?.video : undefined;
+    const audioSpec = isAudioType ? ciyuanModel?.audio : undefined;
+    const model3dSpec = isModel3DType ? ciyuanModel?.model3d : undefined;
 
     const supportsImageEdit = type !== "image" || imageSpec?.supports_edit !== false;
     const framesMode = Boolean(type === "video" && videoSpec?.frames && config.videoMode !== "reference");
     const videoLimits = useMemo(() => getVideoReferenceLimits(videoSpec, framesMode), [videoSpec, framesMode]);
     const hasReferenceVideo = Boolean(type === "video" && !framesMode && videoReferences.length > 0);
     const activeResolution = normalizeVideoResolutionValue(config.vquality) || videoSpec?.default_resolution || "";
+    const model3dQuality = isModel3DType ? normalizeModel3DQuality(config.model3dQuality, model3dSpec) : undefined;
+    const model3dTexture = isModel3DType ? normalizeModel3DTexture(config.model3dTexture, model3dSpec) : undefined;
 
     const isOminiFrames = Boolean(type === "video" && /^omini-/i.test(activeModelName) && videoSpec?.frames && config.videoMode !== "reference");
     const maxVideoSeconds = isOminiFrames && videoSpec ? Math.min(10, videoSpec.max_seconds) : videoSpec?.max_seconds;
@@ -168,39 +222,59 @@ export function CreateComposer({
         };
     }, [type, config.size, config.quality, config.background, imageCount]);
 
+    const promptCharCount = prompt.trim().length;
+    const audioCharTier = isAudioType ? resolveAudioCharTier(prompt) : undefined;
+
     const pricingContext: ModelPickerPricingContext | undefined = useMemo(() => {
         if (type === "image") return { showTriggerPrice: false, showDropdownPrice: true, params: imagePricingParams };
         if (type === "video") return { showTriggerPrice: false, showDropdownPrice: true, hasReferenceVideo, resolution: activeResolution };
+        if (isAudioType) return { showTriggerPrice: false, showDropdownPrice: true, charTier: audioCharTier };
+        if (isModel3DType) return { showTriggerPrice: false, showDropdownPrice: true, quality: model3dQuality, texture: model3dTexture };
         return undefined;
-    }, [type, imagePricingParams, hasReferenceVideo, activeResolution]);
+    }, [type, isAudioType, isModel3DType, imagePricingParams, hasReferenceVideo, activeResolution, audioCharTier, model3dQuality, model3dTexture]);
 
     const activeModelPrice = useMemo(() => {
-        if ((type !== "image" && type !== "video") || !activeModelName) return null;
+        if ((type !== "image" && type !== "video" && !isAudioType && !isModel3DType) || !activeModelName) return null;
         return resolveModelPrice(pricingMap[activeModelName], {
-            capability: type,
+            capability: isAudioType ? "audio" : isModel3DType ? "model3d" : type,
             count: type === "image" ? imageCount : undefined,
             hasReferenceVideo: type === "video" ? hasReferenceVideo : undefined,
             resolution: type === "video" ? activeResolution : undefined,
             seconds: type === "video" ? billedSeconds : undefined,
+            charTier: isAudioType ? audioCharTier : undefined,
+            quality: isModel3DType ? model3dQuality : undefined,
+            texture: isModel3DType ? model3dTexture : undefined,
             userGroup,
             groupRatios,
             autoGroups,
             params: type === "image" ? imagePricingParams : undefined,
             spec: ciyuanModel,
         });
-    }, [type, activeModelName, pricingMap, imageCount, hasReferenceVideo, activeResolution, billedSeconds, userGroup, groupRatios, autoGroups, imagePricingParams, ciyuanModel]);
+    }, [type, isAudioType, isModel3DType, activeModelName, pricingMap, imageCount, hasReferenceVideo, activeResolution, billedSeconds, audioCharTier, model3dQuality, model3dTexture, userGroup, groupRatios, autoGroups, imagePricingParams, ciyuanModel]);
 
+    const pickerFilter = useMemo(() => {
+        if (type === "music") return (name: string) => getCiyuanAudioMode(name) === "music";
+        if (type === "speech") return (name: string) => getCiyuanAudioMode(name) === "tts";
+        return undefined;
+    }, [type]);
+
+    const imageMinRefs = type === "image" ? getImageMinReferences(activeModelName, imageSpec) : 0;
+    const imageMaxRefs = type === "image" ? getImageMaxReferences(activeModelName, imageSpec) : undefined;
+    const model3dMinRefs = isModel3DType ? getModel3DMinImages(activeModelName, model3dSpec) : 0;
+    const model3dMaxRefs = isModel3DType ? getModel3DMaxImages(activeModelName, model3dSpec) : undefined;
     const totalVideoRefs = references.length + videoReferences.length + audioReferences.length;
     const totalRoomLeft = type === "video" && videoLimits.total ? Math.max(0, videoLimits.total - totalVideoRefs) : Number.POSITIVE_INFINITY;
     const canAddImages =
         type === "video"
             ? videoLimits.images > references.length && totalRoomLeft > 0
             : type === "image"
-              ? supportsImageEdit
-              : true;
+              ? supportsImageEdit && (!imageMaxRefs || references.length < imageMaxRefs)
+              : isModel3DType
+                ? references.length < (model3dMaxRefs ?? 6)
+                : true;
     const canAddVideos = Boolean(type === "video" && onAddVideoFiles && videoLimits.videos > videoReferences.length && totalRoomLeft > 0);
     const canAddAudios = Boolean(type === "video" && onAddAudioFiles && videoLimits.audios > audioReferences.length && totalRoomLeft > 0);
-    const showMediaStrip = type !== "audio" && (type !== "video" || videoLimits.images > 0 || videoLimits.videos > 0 || videoLimits.audios > 0 || references.length > 0 || videoReferences.length > 0 || audioReferences.length > 0);
+    const showMediaStrip = (type === "image" || type === "video" || isModel3DType) && (type !== "video" || videoLimits.images > 0 || videoLimits.videos > 0 || videoLimits.audios > 0 || references.length > 0 || videoReferences.length > 0 || audioReferences.length > 0);
 
     const framesMissing = Boolean(type === "video" && framesMode && references.length !== 2);
     const omniReferenceMissing = Boolean(type === "video" && videoSpec?.requires_all_refs && (!references.length || !videoReferences.length || !audioReferences.length));
@@ -209,10 +283,20 @@ export function CreateComposer({
     const requiredVideoRefsMissing = Boolean(
         type === "video" && videoSpec && (references.length < minImagesRequired || videoReferences.length < minVideosRequired),
     );
+    const requiredImageRefsMissing = Boolean(type === "image" && imageMinRefs > 0 && references.length < imageMinRefs);
+    const tooManyImageRefs = Boolean(type === "image" && imageMaxRefs !== undefined && references.length > imageMaxRefs);
+    const requiredModel3DRefsMissing = Boolean(isModel3DType && references.length < model3dMinRefs);
+    const tooManyModel3DRefs = Boolean(isModel3DType && model3dMaxRefs !== undefined && references.length > model3dMaxRefs);
+    const model3dViewError = isModel3DType
+        ? validateModel3DViews(model3dViews, references.length, model3dSpec?.views).error || ""
+        : "";
     const editUnsupportedConflict = Boolean(type === "image" && !supportsImageEdit && references.length > 0);
     const specBlocked = Boolean(type === "video" && videoSpec?.spec_required);
     const hideVideoPrompt = Boolean(type === "video" && videoSpec?.prompt_optional);
-    const promptRequired = !hideVideoPrompt;
+    const hideImagePrompt = Boolean(type === "image" && isImagePromptOptional(activeModelName, imageSpec));
+    const hideModel3DPrompt = Boolean(isModel3DType && isModel3DPromptOptional(activeModelName, model3dSpec));
+    const hidePrompt = hideVideoPrompt || hideImagePrompt || hideModel3DPrompt;
+    const promptRequired = !hidePrompt;
 
     const missingVideoRefHint =
         minImagesRequired > 0 && minVideosRequired > 0
@@ -227,13 +311,23 @@ export function CreateComposer({
           ? "当前视频模型待补充画布规格，暂不可提交。"
           : editUnsupportedConflict
             ? "当前图片模型不支持参考图编辑，请移除参考图或更换模型。"
-            : omniReferenceMissing
-              ? "当前模型需要同时提供参考图、参考视频和参考音频。"
-              : framesMissing
-                ? "首尾帧模式需要上传正好 2 张参考图（首帧和尾帧）。"
-                : requiredVideoRefsMissing
-                  ? missingVideoRefHint
-                  : "";
+            : requiredImageRefsMissing
+              ? `当前模型至少需要上传 ${imageMinRefs} 张图片。`
+              : tooManyImageRefs
+                ? `当前模型最多支持 ${imageMaxRefs} 张参考图。`
+                : requiredModel3DRefsMissing
+                  ? `当前 3D 模型至少需要上传 ${model3dMinRefs} 张图片（支持 1–${model3dMaxRefs ?? 6} 张多视角图，不支持视频或音频）。`
+                  : tooManyModel3DRefs
+                    ? `当前 3D 模型最多支持 ${model3dMaxRefs ?? 6} 张图片。`
+                    : model3dViewError
+                      ? model3dViewError
+                      : omniReferenceMissing
+                        ? "当前模型需要同时提供参考图、参考视频和参考音频。"
+                        : framesMissing
+                          ? "首尾帧模式需要上传正好 2 张参考图（首帧和尾帧）。"
+                          : requiredVideoRefsMissing
+                            ? missingVideoRefHint
+                            : "";
 
     const disabled =
         running ||
@@ -241,6 +335,11 @@ export function CreateComposer({
         !activeModelValue ||
         (promptRequired && !prompt.trim()) ||
         editUnsupportedConflict ||
+        requiredImageRefsMissing ||
+        tooManyImageRefs ||
+        requiredModel3DRefsMissing ||
+        tooManyModel3DRefs ||
+        Boolean(model3dViewError) ||
         specBlocked ||
         omniReferenceMissing ||
         framesMissing ||
@@ -264,14 +363,18 @@ export function CreateComposer({
                         ]
                             .filter(Boolean)
                             .join(" · ")
-                : `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
+                : isModel3DType
+                  ? formatCiyuanModel3DSummary(config, activeModelValue)
+                  : isAudioType
+                    ? formatCiyuanAudioSummary(config, activeModelValue)
+                    : "";
 
     const handleModelChange = (model: string) => {
         if (onSelectModel) onSelectModel(model);
         else updateConfig(modelKey, model);
     };
 
-    const showPromptOptimizer = Boolean(onOpenPromptOptimizer && (type === "image" || type === "video") && !videoSpec?.prompt_optional);
+    const showPromptOptimizer = Boolean(onOpenPromptOptimizer && (type === "image" || type === "video") && !hidePrompt);
 
     return (
         <div className={inline ? "relative w-full" : "pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-3 pt-12 sm:px-6 sm:pb-5"}>
@@ -291,7 +394,9 @@ export function CreateComposer({
                                 else if (type === "video" && videoLimits.images === 0) onAddFiles(images);
                             }
                             if (videos.length && canAddVideos) onAddVideoFiles?.(videos);
+                            else if (videos.length && isModel3DType) onRejectUnsupportedMedia?.("当前 3D 模型仅支持上传 1–6 张图片，不支持上传视频。");
                             if (audios.length && canAddAudios) onAddAudioFiles?.(audios);
+                            else if (audios.length && isModel3DType) onRejectUnsupportedMedia?.("当前 3D 模型仅支持上传 1–6 张图片，不支持上传音频。");
                         }}
                     >
                         {type !== "video" || videoLimits.images > 0 ? (
@@ -301,9 +406,13 @@ export function CreateComposer({
                                 title={
                                     !supportsImageEdit
                                         ? "当前模型不支持参考图编辑"
-                                        : type === "video" && !canAddImages
-                                          ? `参考图已达上限 (${references.length}/${videoLimits.images})`
-                                          : "添加参考图"
+                                        : isModel3DType && !canAddImages
+                                          ? `参考图已达上限 (${references.length}/${model3dMaxRefs ?? 6})`
+                                          : type === "video" && !canAddImages
+                                            ? `参考图已达上限 (${references.length}/${videoLimits.images})`
+                                            : isModel3DType
+                                              ? `上传图片 (${references.length}/${model3dMaxRefs ?? 6})`
+                                              : "添加参考图"
                                 }
                                 className="grid h-[72px] w-14 shrink-0 -rotate-6 place-items-center rounded-sm border border-dashed bg-muted/60 text-muted-foreground transition hover:rotate-0 hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:rotate-[-6deg]"
                                 onClick={() => fileInput.current?.click()}
@@ -338,34 +447,51 @@ export function CreateComposer({
                         ) : null}
                         <TooltipProvider delayDuration={120}>
                             {references.map((item, index) => (
-                                <Tooltip key={item.id}>
-                                    <TooltipTrigger asChild>
-                                        <div className="group relative h-[72px] w-14 shrink-0 overflow-hidden rounded-sm border">
-                                            <button type="button" className="block size-full cursor-zoom-in" aria-label={`查看${item.name}`} onClick={() => onPreviewReference(item, references)}>
+                                <div key={item.id} className="flex shrink-0 flex-col items-center gap-1">
+                                    <Tooltip>
+                                        <TooltipTrigger asChild>
+                                            <div className="group relative h-[72px] w-14 shrink-0 overflow-hidden rounded-sm border">
+                                                <button type="button" className="block size-full cursor-zoom-in" aria-label={`查看${item.name}`} onClick={() => onPreviewReference(item, references)}>
+                                                    {item.storageKey
+                                                        ? <ImageThumbnail storageKey={item.storageKey} alt={item.name} className="size-full" />
+                                                        : item.url || item.dataUrl ? <img src={item.url || item.dataUrl} alt={item.name} className="size-full object-cover" /> : null}
+                                                </button>
+                                                {framesMode ? (
+                                                    <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-black/65 px-1 py-0.5 text-[10px] leading-none text-white">
+                                                        {index === 0 ? "首帧" : index === 1 ? "尾帧" : index + 1}
+                                                    </span>
+                                                ) : null}
+                                                <button type="button" className="absolute right-1 top-1 rounded-full bg-background/90 p-1 text-foreground opacity-0 shadow-sm transition group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onRemoveReference(item.id)}>
+                                                    <X className="size-3" />
+                                                    <span className="sr-only">移除参考图</span>
+                                                </button>
+                                            </div>
+                                        </TooltipTrigger>
+                                        <TooltipContent side="top" sideOffset={8} className="border-0 bg-transparent p-0 text-inherit shadow-none [&>svg]:hidden">
+                                            <div className="overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-xl">
                                                 {item.storageKey
-                                                    ? <ImageThumbnail storageKey={item.storageKey} alt={item.name} className="size-full" />
-                                                    : item.url || item.dataUrl ? <img src={item.url || item.dataUrl} alt={item.name} className="size-full object-cover" /> : null}
-                                            </button>
-                                            {framesMode ? (
-                                                <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-black/65 px-1 py-0.5 text-[10px] leading-none text-white">
-                                                    {index === 0 ? "首帧" : index === 1 ? "尾帧" : index + 1}
-                                                </span>
-                                            ) : null}
-                                            <button type="button" className="absolute right-1 top-1 rounded-full bg-background/90 p-1 text-foreground opacity-0 shadow-sm transition group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100" onClick={() => onRemoveReference(item.id)}>
-                                                <X className="size-3" />
-                                                <span className="sr-only">移除参考图</span>
-                                            </button>
-                                        </div>
-                                    </TooltipTrigger>
-                                    <TooltipContent side="top" sideOffset={8} className="border-0 bg-transparent p-0 text-inherit shadow-none [&>svg]:hidden">
-                                        <div className="overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-xl">
-                                            {item.storageKey
-                                                ? <ImageThumbnail storageKey={item.storageKey} alt={item.name} className="size-32" />
-                                                : item.url || item.dataUrl ? <img src={item.url || item.dataUrl} alt={item.name} className="size-32 object-cover" /> : null}
-                                            <div className="max-w-32 truncate border-t px-2 py-1 text-[11px]">图片{index + 1} · {item.name}</div>
-                                        </div>
-                                    </TooltipContent>
-                                </Tooltip>
+                                                    ? <ImageThumbnail storageKey={item.storageKey} alt={item.name} className="size-32" />
+                                                    : item.url || item.dataUrl ? <img src={item.url || item.dataUrl} alt={item.name} className="size-32 object-cover" /> : null}
+                                                <div className="max-w-32 truncate border-t px-2 py-1 text-[11px]">图片{index + 1} · {item.name}</div>
+                                            </div>
+                                        </TooltipContent>
+                                    </Tooltip>
+                                    {isModel3DType && onModel3DViewChange ? (
+                                        <select
+                                            aria-label={`图片 ${index + 1} 视角`}
+                                            value={model3dViews[index] || "auto"}
+                                            onChange={(event) => onModel3DViewChange(index, event.target.value)}
+                                            className="h-5 w-14 rounded border bg-background px-0.5 text-[10px] text-foreground outline-none"
+                                        >
+                                            <option value="auto">自动</option>
+                                            {(model3dSpec?.views ?? DEFAULT_MODEL3D_VIEWS).map((viewKey) => (
+                                                <option key={viewKey} value={viewKey}>
+                                                    {MODEL3D_VIEW_LABELS[viewKey] || viewKey}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    ) : null}
+                                </div>
                             ))}
                         </TooltipProvider>
                         {videoReferences.map((item, index) => (
@@ -404,11 +530,15 @@ export function CreateComposer({
                         ))}
                     </div>
                 ) : null}
-                {hideVideoPrompt ? (
+                {hidePrompt ? (
                     <div className="px-1 py-2 text-sm text-muted-foreground">
-                        {videoLimits.images === 0
-                            ? "请上传 1 个源视频并选择输出清晰度，无需输入提示词。"
-                            : "请上传参考图和源视频并选择参数，无需输入提示词。"}
+                        {hideModel3DPrompt
+                            ? `请上传 ${model3dMinRefs || 1}–${model3dMaxRefs ?? 6} 张图片（支持单图或多视角图：正面/背面/左侧/右侧/顶视/底视），选择模型质量与贴图精度后即可生成 3D 模型，无需输入提示词。`
+                            : hideImagePrompt
+                              ? `请上传 ${imageMinRefs || 1} 张需要超清放大的图片并选择清晰度，无需输入提示词。`
+                              : videoLimits.images === 0
+                                ? "请上传 1 个源视频并选择输出清晰度，无需输入提示词。"
+                                : "请上传参考图和源视频并选择参数，无需输入提示词。"}
                     </div>
                 ) : (
                     <CreationPromptEditor
@@ -433,7 +563,7 @@ export function CreateComposer({
                         <span>{validationHint}</span>
                     </div>
                 ) : null}
-                {activeModelPrice && (type === "image" || type === "video") ? (
+                {activeModelPrice && (type === "image" || type === "video" || isAudioType || isModel3DType) ? (
                     <div
                         className={cn(
                             "mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg border px-3 py-1.5 text-xs",
@@ -450,15 +580,23 @@ export function CreateComposer({
                         <span className="tabular-nums opacity-90">
                             {type === "image"
                                 ? `${formatModelUnitPrice(activeModelPrice, CIYUAN_PRICE_UNIT_LABELS)} × ${imageCount}张`
-                                : activeModelPrice.unit === "second"
-                                  ? billedSeconds
-                                      ? activeModelPrice.hasBaseFee || (activeModelPrice.totalPrice !== undefined && Math.abs(activeModelPrice.unitPrice * billedSeconds - activeModelPrice.totalPrice) > 1e-4)
-                                          ? `含起步价 · ${billedSeconds}秒`
-                                          : `${formatModelUnitPrice(activeModelPrice, CIYUAN_PRICE_UNIT_LABELS)} × ${billedSeconds}秒`
-                                      : "按源视频时长计费"
-                                  : activeModelPrice.resolution
-                                    ? `${activeModelPrice.resolution} · 按条计费`
-                                    : "按条计费"}
+                                : isModel3DType
+                                  ? `${model3DQualityLabel(model3dQuality)} · ${model3DTextureLabel(model3dTexture)} · 按次计费`
+                                  : isAudioType
+                                    ? audioSpec?.mode === "music"
+                                        ? `${clampMusicDuration(config.audioDuration, audioSpec)}秒 · 按首计费`
+                                        : activeModelName === "Seed-Audio-1.5" && audioCharTier
+                                          ? `${promptCharCount > 0 ? `${promptCharCount} 字（${audioCharTier} 字档）` : `${audioCharTier} 字档`} · 按次计费`
+                                          : "按条计费"
+                                    : activeModelPrice.unit === "second"
+                                      ? billedSeconds
+                                          ? activeModelPrice.hasBaseFee || (activeModelPrice.totalPrice !== undefined && Math.abs(activeModelPrice.unitPrice * billedSeconds - activeModelPrice.totalPrice) > 1e-4)
+                                              ? `含起步价 · ${billedSeconds}秒`
+                                              : `${formatModelUnitPrice(activeModelPrice, CIYUAN_PRICE_UNIT_LABELS)} × ${billedSeconds}秒`
+                                          : "按源视频时长计费"
+                                      : activeModelPrice.resolution
+                                        ? `${activeModelPrice.resolution} · 按条计费`
+                                        : "按条计费"}
                             {type === "video" && activeModelPrice.videoInputSurcharge
                                 ? ` · 含参考视频${formatMultiplier(activeModelPrice.videoInputMultiplier)}`
                                 : ""}
@@ -491,7 +629,8 @@ export function CreateComposer({
                     <CiyuanModelPicker
                         config={config}
                         value={activeModelValue}
-                        capability={type === "agent" ? "text" : type}
+                        capability={type === "agent" ? "text" : isAudioType ? "audio" : type}
+                        filter={pickerFilter}
                         onChange={handleModelChange}
                         className="min-w-0 flex-1 sm:max-w-[240px] sm:min-w-[9rem] sm:flex-none"
                         onMissingConfig={() => openConfigDialog(false)}
@@ -505,17 +644,19 @@ export function CreateComposer({
                             </Button>
                         </PopoverTrigger>
                         <PopoverContent align="start" side="top" collisionPadding={12} onOpenAutoFocus={(event) => event.preventDefault()}
-                            className={cn("thin-scrollbar overflow-y-auto overscroll-contain p-4", type === "image" ? "max-h-[min(680px,var(--radix-popover-content-available-height,70dvh))] w-[min(520px,calc(100vw-24px))]" : "max-h-[min(560px,var(--radix-popover-content-available-height,70dvh))] w-[min(340px,calc(100vw-24px))]")}>
+                            className={cn("thin-scrollbar overflow-y-auto overscroll-contain p-4", type === "image" ? "max-h-[min(680px,var(--radix-popover-content-available-height,70dvh))] w-[min(520px,calc(100vw-24px))]" : "max-h-[min(560px,var(--radix-popover-content-available-height,70dvh))] w-[min(360px,calc(100vw-24px))]")}>
                             {type === "image"
                                 ? <CiyuanImageSettingsPanel config={config} model={activeModelValue} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
                                 : type === "video"
                                     ? <CiyuanVideoSettingsPanel config={config} model={activeModelValue} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
-                                    : <AudioSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />}
+                                    : isModel3DType
+                                      ? <CiyuanModel3DSettingsPanel config={config} model={activeModelValue} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
+                                      : <CiyuanAudioSettingsPanel config={config} model={activeModelValue} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />}
                         </PopoverContent>
                     </Popover>}
                     <TooltipProvider>
                         {showPromptOptimizer ? <ComposerTool label="AI 生成提示词" icon={<Sparkles className="size-4" />} onClick={onOpenPromptOptimizer!} /> : null}
-                        {hideVideoPrompt ? null : <ComposerTool label="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPrompts} />}
+                        {hidePrompt ? null : <ComposerTool label="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPrompts} />}
                         <ComposerTool label="我的资产" icon={<FolderPlus className="size-4" />} onClick={onOpenAssets} />
                     </TooltipProvider>
                     <Button type="button" size="icon" className="ml-auto shrink-0 rounded-full" disabled={running ? !onStop : disabled} aria-busy={running} onClick={running && onStop ? onStop : onGenerate}>

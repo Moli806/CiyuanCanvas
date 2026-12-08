@@ -15,6 +15,7 @@ import MoonshotMono from "@lobehub/icons/es/Moonshot/components/Mono";
 import NanoBananaColor from "@lobehub/icons/es/NanoBanana/components/Color";
 import OpenAIMono from "@lobehub/icons/es/OpenAI/components/Mono";
 import QwenColor from "@lobehub/icons/es/Qwen/components/Color";
+import StepfunMono from "@lobehub/icons/es/Stepfun/components/Mono";
 import ViduColor from "@lobehub/icons/es/Vidu/components/Color";
 import XiaomiMiMoMono from "@lobehub/icons/es/XiaomiMiMo/components/Mono";
 import ZhipuColor from "@lobehub/icons/es/Zhipu/components/Color";
@@ -69,6 +70,8 @@ const ICONS: Record<string, BrandIcon> = {
     "Moonshot.Color": MoonshotMono,
     Midjourney: MidjourneyMono,
     "Midjourney.Color": MidjourneyMono,
+    Stepfun: StepfunMono,
+    "Stepfun.Color": StepfunMono,
     XiaomiMiMo: XiaomiMiMoMono,
     "XiaomiMiMo.Color": XiaomiMiMoMono,
 };

@@ -28,6 +28,12 @@ const optionDocs: Record<ModelCapability, string[]> = {
         "@param {string} params.options.speed 语速",
         "@param {string} params.options.instructions 朗读风格要求",
     ],
+    model3d: [
+        "@param {Array<object>} params.images 多视角参考图（1–6 张）",
+        "@param {string} params.options.quality 模型质量（low/medium/high）",
+        "@param {string} params.options.smoothness 表面光滑度（smooth/micro）",
+        "@param {string} params.options.texture 贴图精度（none/standard/detailed）",
+    ],
 };
 
 const results: Record<ModelCapability, string> = {
@@ -35,6 +41,7 @@ const results: Record<ModelCapability, string> = {
     video: "@returns {Promise<object|string|Blob>} 创建返回 {id}；查询返回 {status:'pending'|'failed'} 或 {status:'completed',result:{url}}；同步完成也可返回 URL / Blob",
     text: "@returns {Promise<string|{text:string,messages:Array<object>}>} 普通文本返回字符串；工具模式返回 runTextAgent 结果",
     audio: "@returns {Promise<Blob|string|object>} 音频 Blob、URL、data URL、Base64 或 {url} / {b64_json}",
+    model3d: "@returns {Promise<Blob|string|object>} 3D 模型（.glb）URL 或 Blob",
 };
 
 const destructuring: Record<ModelCapability, string> = {
@@ -80,6 +87,7 @@ const {
     speed,
     instructions,
 } = options;`,
+    model3d: `const { model, images, options, utils } = params;`,
 };
 
 /**
@@ -90,7 +98,7 @@ export function createCallScriptSource(capability: ModelCapability, body = `${de
         "由应用调用 main(params)，无需手动调用；按需从 params 解构，新增参数不影响现有写法。",
         "请求配置和请求体按字段换行，嵌套对象分层缩进；长条件、循环及链式处理分行书写。",
         "@param {object} params 本次调用的全部参数",
-        "@param {'image'|'video'|'text'|'audio'} params.capability 当前用途",
+        "@param {'image'|'video'|'text'|'audio'|'model3d'} params.capability 当前用途",
         "@param {string} params.model 模型名称，不含渠道前缀",
         "@param {string} params.baseUrl 渠道服务地址",
         "@param {string} params.apiKey 渠道密钥，勿写死在源码中",

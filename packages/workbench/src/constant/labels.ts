@@ -3,6 +3,7 @@ export const modelCapabilityLabels: Record<string, string> = {
     video: "视频",
     text: "文本",
     audio: "音频",
+    model3d: "3D 模型",
 };
 
 export const assetKindLabels: Record<string, string> = {

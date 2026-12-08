@@ -8,7 +8,7 @@ import { assetResources, assetLibrarySchema, generationResources, portableGenera
 import { archiveResourceId, archiveResourceSchema, archiveResources, type ArchiveResource } from "./work-archive.js";
 
 export type StorageReference = {
-    kind: "project" | "work" | "chat" | "asset" | "image-record" | "video-record" | "audio-record" | "plugin-data";
+    kind: "project" | "work" | "chat" | "asset" | "image-record" | "video-record" | "audio-record" | "model3d-record" | "plugin-data";
     id: string;
     title?: string;
     owner?: string;
@@ -24,8 +24,8 @@ export function projectMediaResources(doc: { readonly nodes: readonly CanvasNode
 export function referenceCollections(resource: ArchiveResource): string[] {
     if (!archiveResourceSchema.safeParse(resource).success) throw new StorageError("STORAGE_INVALID");
     if (resource.collection === "plugin-files") return ["projects", "works", "plugin:" + resource.owner];
-    if (resource.collection === "media") return ["projects", "library", "videoRecords", "audioRecords"];
-    return ["projects", "chats", "library", "imageRecords", "videoRecords"];
+    if (resource.collection === "media") return ["projects", "library", "videoRecords", "audioRecords", "model3dRecords"];
+    return ["projects", "chats", "library", "imageRecords", "videoRecords", "model3dRecords"];
 }
 
 /** 只列出当前持久记录声明的引用。空列表不能证明文件可删，损坏的相关记录必须报告读取失败。 */
@@ -60,8 +60,9 @@ export function collectStorageReferences(resource: ArchiveResource, collection: 
             }
             case "imageRecords":
             case "videoRecords":
-            case "audioRecords": {
-                const kind = collection === "imageRecords" ? "image" : collection === "videoRecords" ? "video" : "audio";
+            case "audioRecords":
+            case "model3dRecords": {
+                const kind = collection === "imageRecords" ? "image" : collection === "videoRecords" ? "video" : collection === "audioRecords" ? "audio" : "model3d";
                 const record = portableGenerationRecord(kind, value);
                 if (key !== record.id) throw new StorageError("STORAGE_INVALID");
                 return generationResources(kind, record).some(matches) ? [{ kind: `${kind}-record`, id: key }] : [];

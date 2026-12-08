@@ -52,6 +52,7 @@ export interface StorageAdapter {
     readonly imageRecords: StorageCollection;
     readonly videoRecords: StorageCollection;
     readonly audioRecords: StorageCollection;
+    readonly model3dRecords?: StorageCollection;
     readonly agentRecords: StorageCollection;
     readonly chats: StorageCollection & {
         syncRecords(): Promise<ChatSyncRecord[]>;

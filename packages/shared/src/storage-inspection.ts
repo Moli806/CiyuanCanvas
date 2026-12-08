@@ -81,6 +81,7 @@ export const storageCategoryInfo = {
     imageRecords: { label: "生图记录", kind: "records" },
     videoRecords: { label: "视频记录", kind: "records" },
     audioRecords: { label: "音频记录", kind: "records" },
+    model3dRecords: { label: "3D 记录", kind: "records" },
     agentRecords: { label: "Agent 记录", kind: "records" },
     chats: { label: "助手消息", kind: "records" },
     promptCache: { label: "提示词缓存", kind: "records" },

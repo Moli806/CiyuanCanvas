@@ -7,7 +7,25 @@ import { readMediaBlob, mediaBlobMetadata } from "@workbench/services/file-stora
 import { blobToDataUrl, imageToDataUrl, readImageBlob } from "@workbench/services/image-storage";
 import { observeModels } from "@workbench/services/api/models/observe";
 import type { ModelAdapter, ModelRequestOptions, TaskProgressPhase, TaskProgressUpdate, VideoGenerationTaskState, VideoTaskSubmission } from "@workbench/services/api/models/types";
-import { getCiyuanModel, imageTransport, uploadCanvasAsset, usesSourceVideoDuration } from "./catalog";
+import { clampMusicDuration, normalizeCiyuanAudioFormat, normalizeCiyuanSampleRate, sanitizeCiyuanVoice } from "./audio-spec";
+import {
+    getCiyuanModel,
+    getImageMinReferences,
+    getModel3DMaxImages,
+    getModel3DMinImages,
+    imageTransport,
+    isImagePromptOptional,
+    uploadCanvasAsset,
+    usesSourceVideoDuration,
+} from "./catalog";
+import {
+    normalizeModel3DFormat,
+    normalizeModel3DQuality,
+    normalizeModel3DSmoothness,
+    normalizeModel3DTexture,
+    validateModel3DViews,
+} from "./model3d-spec";
+import type { AiConfig } from "@workbench/stores/use-config-store";
 import { parseTaskProgress } from "./task-progress-store";
 import { beginImageAttempt, finishImageAttempt, resolveAttemptAssets } from "./image-attempts";
 import { CiyuanUnauthorizedError, ciyuanSessionFetch, readApiMessage, resolveCiyuanRequestTarget, sessionRequest } from "./session";
@@ -175,7 +193,7 @@ type DashboardTaskArtifactItem = {
     content_url?: unknown;
 };
 
-async function fetchTaskVideoArtifact(taskId: string, signal?: AbortSignal): Promise<{ url: string; mimeType?: string } | null> {
+async function fetchTaskArtifact(taskId: string, expectedType: "video" | "audio" | "model3d", signal?: AbortSignal): Promise<{ url: string; mimeType?: string } | null> {
     const response = await sessionRequest(`/api/task/${encodeURIComponent(taskId)}/artifacts`, {
         method: "GET",
         cache: "no-store",
@@ -190,7 +208,8 @@ async function fetchTaskVideoArtifact(taskId: string, signal?: AbortSignal): Pro
     if (!payload?.success || !payload.data) return null;
     const artifacts = Array.isArray(payload.data.artifacts) ? payload.data.artifacts : [];
     for (const item of artifacts) {
-        if (item?.type !== "video") continue;
+        const matches = expectedType === "model3d" ? item?.key === "model3d" || item?.type === "file" : item?.type === expectedType;
+        if (!matches) continue;
         const url = normalizeTaskArtifactUrl(typeof item.content_url === "string" ? item.content_url : "");
         if (!url) continue;
         const mimeType = typeof item.mime_type === "string" && item.mime_type.trim() ? item.mime_type.trim() : undefined;
@@ -294,12 +313,12 @@ function delay(ms: number, signal?: AbortSignal) {
     });
 }
 
-async function waitCiyuanTask(taskId: string, signal?: AbortSignal, onProgress?: (update: TaskProgressUpdate) => void) {
+async function waitCiyuanTask(taskId: string, signal?: AbortSignal, onProgress?: (update: TaskProgressUpdate) => void, label = "生成") {
     const deadline = Date.now() + 20 * 60 * 1000;
     for (;;) {
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const state = await ciyuanGet<{ state?: string; progress?: number | string; error?: string }>(`/media/status/${encodeURIComponent(taskId)}`, signal);
-        if (state.state === "failed") throw new Error(state.error || "图片生成失败");
+        if (state.state === "failed") throw new Error(state.error || `${label}失败`);
         if (state.state === "success") {
             onProgress?.({ progress: 100, phase: "downloading" });
             return;
@@ -309,6 +328,113 @@ async function waitCiyuanTask(taskId: string, signal?: AbortSignal, onProgress?:
         if (Date.now() >= deadline) throw new Error(`任务 ${taskId} 等待超时，请勿重复提交`);
         await delay(3000, signal);
     }
+}
+
+export function buildAudioGeneratePayload(request: Pick<AudioModelRequest, "call" | "prompt" | "options">) {
+    const model = request.call.model;
+    const entry = getCiyuanModel(model);
+    const spec = entry?.audio;
+    if (!entry || !spec || (entry.transport && entry.transport !== "media-task")) {
+        throw new Error(`词元创作未开放该音频模型：${model}`);
+    }
+    const promptText = request.prompt.trim();
+    if (!promptText) {
+        throw new Error(spec.mode === "music" ? "请填写音乐描述或歌词" : "请填写需要合成的文本内容");
+    }
+    if (spec.max_prompt && promptText.length > spec.max_prompt) {
+        throw new Error(`${model} 提示词最多 ${spec.max_prompt} 字`);
+    }
+    const params: Record<string, unknown> = {};
+    if (spec.mode === "music") {
+        params.duration = clampMusicDuration(request.options?.duration, spec);
+    } else {
+        const voiceId = sanitizeCiyuanVoice(request.options?.voice, model);
+        if (voiceId) {
+            params.voice_id = voiceId;
+        }
+        if (spec.supports_format) {
+            params.output_format = normalizeCiyuanAudioFormat(request.options?.format, spec);
+            params.sample_rate = normalizeCiyuanSampleRate(request.options?.sampleRate, spec);
+        }
+    }
+    return { model, prompt: promptText, params };
+}
+
+export function buildModel3DGeneratePayload(options: {
+    model: string;
+    images: string[];
+    quality?: string;
+    smoothness?: string;
+    texture?: string;
+    outputFormat?: string;
+    views?: string[];
+}) {
+    const model = options.model.trim();
+    const entry = getCiyuanModel(model);
+    const spec = entry?.model3d;
+    if (!entry || !spec || (entry.transport && entry.transport !== "media-task")) {
+        throw new Error(`词元创作未开放该 3D 模型：${model}`);
+    }
+    const minImages = getModel3DMinImages(model, spec);
+    const maxImages = getModel3DMaxImages(model, spec);
+    if (options.images.length < minImages || options.images.length > maxImages) {
+        throw new Error(`${model} 需上传 ${minImages}–${maxImages} 张图片`);
+    }
+    const viewCheck = validateModel3DViews(options.views, options.images.length, spec.views);
+    if (viewCheck.error) {
+        throw new Error(viewCheck.error);
+    }
+    const params: Record<string, unknown> = {
+        images: options.images,
+        quality: normalizeModel3DQuality(options.quality, spec),
+        smoothness: normalizeModel3DSmoothness(options.smoothness, spec),
+        texture: normalizeModel3DTexture(options.texture, spec),
+        output_format: normalizeModel3DFormat(options.outputFormat, spec),
+    };
+    if (viewCheck.normalized) {
+        params.views = viewCheck.normalized;
+    }
+    return { model, params };
+}
+
+export async function requestCiyuanModel3DGeneration(
+    config: Pick<AiConfig, "model3dQuality" | "model3dSmoothness" | "model3dTexture" | "model3dFormat">,
+    modelName: string,
+    images: ModelMediaInput[],
+    options?: { views?: string[]; signal?: AbortSignal; onProgress?: (update: TaskProgressUpdate) => void },
+): Promise<Blob | string> {
+    const signal = options?.signal;
+    const entry = getCiyuanModel(modelName);
+    const spec = entry?.model3d;
+    const minImages = getModel3DMinImages(modelName, spec);
+    const maxImages = getModel3DMaxImages(modelName, spec);
+    if (images.length < minImages || images.length > maxImages) {
+        throw new Error(`${modelName} 需上传 ${minImages}–${maxImages} 张图片`);
+    }
+    const viewCheck = validateModel3DViews(options?.views, images.length, spec?.views);
+    if (viewCheck.error) {
+        throw new Error(viewCheck.error);
+    }
+    const uploadedImages = await Promise.all(images.map((item) => uploadVideoRefImage(item, signal)));
+    const payload = buildModel3DGeneratePayload({
+        model: modelName,
+        images: uploadedImages,
+        quality: config.model3dQuality,
+        smoothness: config.model3dSmoothness,
+        texture: config.model3dTexture,
+        outputFormat: config.model3dFormat,
+        views: options?.views,
+    });
+    const created = await ciyuanPost<{ task_id?: string | number }>("/media/generate", payload, signal);
+    if (!created?.task_id) throw new Error("3D 模型接口没有返回任务 ID");
+    const taskId = String(created.task_id);
+    await waitCiyuanTask(taskId, signal, options?.onProgress, "3D 模型生成");
+    const artifact = await fetchTaskArtifact(taskId, "model3d", signal).catch((error) => {
+        if (error instanceof CiyuanUnauthorizedError || signal?.aborted) throw error;
+        return null;
+    });
+    if (artifact) return artifact.url;
+    return await ciyuanGetBlob(`/tasks/${encodeURIComponent(taskId)}/artifacts/model3d/content`, signal);
 }
 
 function bananaRatio(sizeInput: string) {
@@ -379,8 +505,13 @@ async function generateMediaTaskImages(request: ImageModelRequest, signal?: Abor
     if (model === "banana-2.1" && request.images.length > 14) {
         throw new Error("banana-2.1 最多支持 14 张参考图");
     }
-    const refs = await Promise.all(request.images.map((image) => imageToDataUrl(image, { signal })));
     const spec = getCiyuanModel(model)?.image;
+    const minImages = getImageMinReferences(model, spec);
+    if (minImages > 0 && request.images.length < minImages) {
+        throw new Error(`${model} 至少需要上传 ${minImages} 张图片`);
+    }
+    const promptText = isImagePromptOptional(model, spec) ? "" : request.prompt;
+    const refs = await Promise.all(request.images.map((image) => imageToDataUrl(image, { signal })));
     const sizeInput = request.options.size || request.options.ratio || "1:1";
     const selectedRatio = inferMediaRatio(request.options.ratio || sizeInput, "1:1");
     const scale = request.options.resolution ? request.options.resolution.trim().toLowerCase() : inferMediaScale(sizeInput);
@@ -393,7 +524,7 @@ async function generateMediaTaskImages(request: ImageModelRequest, signal?: Abor
         if (ratio) params.aspect_ratio = ratio;
         if (imageSize) params.image_size = imageSize;
         if (refs.length) params.images = refs;
-        const body = Object.keys(params).length ? { model, prompt: request.prompt, params } : { model, prompt: request.prompt };
+        const body = Object.keys(params).length ? { model, prompt: promptText, params } : { model, prompt: promptText };
         const created = await ciyuanPost<{ task_id?: string | number }>("/media/generate", body, signal);
         if (!created?.task_id) throw new Error("图片接口没有返回任务 ID");
         const taskId = String(created.task_id);
@@ -703,8 +834,19 @@ export function createCiyuanModels(): ModelAdapter {
             return content;
         },
 
-        async generateAudio(_request: AudioModelRequest): Promise<Blob | string> {
-            throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+        async generateAudio(request: AudioModelRequest, options?: ModelRequestOptions): Promise<Blob | string> {
+            const signal = options?.signal;
+            const payload = buildAudioGeneratePayload(request);
+            const created = await ciyuanPost<{ task_id?: string | number }>("/media/generate", payload, signal);
+            if (!created?.task_id) throw new Error("音频接口没有返回任务 ID");
+            const taskId = String(created.task_id);
+            await waitCiyuanTask(taskId, signal, options?.onProgress, "音频生成");
+            const artifact = await fetchTaskArtifact(taskId, "audio", signal).catch((error) => {
+                if (error instanceof CiyuanUnauthorizedError || signal?.aborted) throw error;
+                return null;
+            });
+            if (artifact) return artifact.url;
+            return await ciyuanGetBlob(`/tasks/${encodeURIComponent(taskId)}/artifacts/audio/content`, signal);
         },
 
         async createVideoTask(request: VideoModelRequest, options?: ModelRequestOptions): Promise<VideoTaskSubmission> {
@@ -713,7 +855,7 @@ export function createCiyuanModels(): ModelAdapter {
             const entry = getCiyuanModel(model);
             const spec = entry?.video;
             if (!spec || (entry.transport && entry.transport !== "media-task")) {
-                throw new Error(`词元画布未开放该视频模型：${model}`);
+                throw new Error(`词元创作未开放该视频模型：${model}`);
             }
             if (spec.spec_required) throw new Error(`${model} 待补充画布规格`);
 
@@ -812,7 +954,7 @@ export function createCiyuanModels(): ModelAdapter {
                 return { status: "pending", progress, phase };
             }
             options?.onProgress?.({ progress: 100, phase: "downloading" });
-            const artifact = await fetchTaskVideoArtifact(taskId, options?.signal).catch((error) => {
+            const artifact = await fetchTaskArtifact(taskId, "video", options?.signal).catch((error) => {
                 if (error instanceof CiyuanUnauthorizedError || options?.signal?.aborted) throw error;
                 return null;
             });

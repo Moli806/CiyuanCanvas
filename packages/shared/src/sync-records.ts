@@ -122,6 +122,8 @@ const workbenchVideoTask = remoteVideoIdentitySchema.extend({ channelFingerprint
 export type WorkbenchVideoTask = z.infer<typeof workbenchVideoTask>;
 const outputAudio = result.extend({ url: text.optional() }).strict().refine((audio) => audio.storageKey ? audio.url === undefined : Boolean(audio.url && /^https?:\/\//i.test(audio.url)));
 export type StoredOutputAudio = z.infer<typeof outputAudio>;
+const outputModel3D = result.extend({ url: text.optional() }).strict().refine((model3d) => model3d.storageKey ? model3d.url === undefined : Boolean(model3d.url && /^https?:\/\//i.test(model3d.url)));
+export type StoredOutputModel3D = z.infer<typeof outputModel3D>;
 const record = z.object({
     id: text.min(1), createdAt: number, title: text, time: text, prompt: text, model: text,
     references: z.array(reference), durationMs: number, size: text,
@@ -139,13 +141,33 @@ export const generationRecordSchemas = {
         resolution: text, seconds: text, video: result.extend({ url: text.optional() }).transform(portableMedia).optional(),
     }),
     audio: record.extend({
-        config: z.object({ model: text, audioModel: text, audioVoice: text, audioFormat: text, audioSpeed: text }),
+        config: z.object({
+            model: text,
+            audioModel: text,
+            audioVoice: text,
+            audioFormat: text,
+            audioSpeed: text,
+            audioDuration: text.optional(),
+            audioSampleRate: text.optional(),
+        }),
         audio: result.extend({ url: text.optional() }).transform(portableMedia).optional(),
+    }),
+    model3d: record.extend({
+        config: z.object({
+            model: text,
+            model3dModel: text,
+            model3dQuality: text,
+            model3dSmoothness: text,
+            model3dTexture: text,
+            model3dFormat: text,
+        }),
+        views: z.array(text).optional(),
+        model3d: result.extend({ url: text.optional() }).transform(portableMedia).optional(),
     }),
 };
 export type StoredGenerationRecord = z.infer<(typeof generationRecordSchemas)[keyof typeof generationRecordSchemas]>;
 
-export function portableGenerationRecord(kind: "image" | "video" | "audio", value: unknown): StoredGenerationRecord {
+export function portableGenerationRecord(kind: "image" | "video" | "audio" | "model3d", value: unknown): StoredGenerationRecord {
     const parsed = generationRecordSchemas[kind].safeParse(value);
     if (!parsed.success) throw new StorageError("STORAGE_INVALID");
     const log = parsed.data;
@@ -153,12 +175,13 @@ export function portableGenerationRecord(kind: "image" | "video" | "audio", valu
     return log;
 }
 
-export function generationResources(kind: "image" | "video" | "audio", log: StoredGenerationRecord): ArchiveResource[] {
+export function generationResources(kind: "image" | "video" | "audio" | "model3d", log: StoredGenerationRecord): ArchiveResource[] {
     const files: ArchiveResource[] = [];
     for (const ref of log.references) if (ref.storageKey) files.push({ collection: "images", key: ref.storageKey });
     if (kind === "image" && "images" in log) {
         for (const image of log.images) if (image.storageKey) files.push({ collection: "images", key: image.storageKey });
     } else if ("video" in log && log.video?.storageKey) files.push({ collection: "media", key: log.video.storageKey });
     else if ("audio" in log && log.audio?.storageKey) files.push({ collection: "media", key: log.audio.storageKey });
+    else if ("model3d" in log && log.model3d?.storageKey) files.push({ collection: "media", key: log.model3d.storageKey });
     return files;
 }

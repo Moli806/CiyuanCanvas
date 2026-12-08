@@ -80,7 +80,7 @@ export function retryPromptLibrary() {
 export async function getPromptLibrarySources() {
     return [
         { id: "ciyuan-showcase", name: "站内作品精选" },
-        { id: "ciyuan-gallery", name: "词元画布范例" },
+        { id: "ciyuan-gallery", name: "词元创作范例" },
     ];
 }
 

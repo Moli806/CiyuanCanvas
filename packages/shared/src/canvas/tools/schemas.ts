@@ -6,6 +6,7 @@ const viewportSchema = z.object({ x: z.number(), y: z.number(), k: z.number() })
 const nodeTypeSchema = z.enum(["image", "text", "video", "audio", "group"]);
 const nodePatchSchema = z.object({ title: z.string().optional(), position: positionSchema.optional(), width: z.number().optional(), height: z.number().optional(), metadata: recordSchema.optional() }).strict();
 const generationModeSchema = z.enum(["text", "image", "video", "audio"]);
+const listModelsCapabilitySchema = z.enum(["text", "image", "video", "audio", "model3d"]);
 const moveNodesSchema = z.object({ items: z.array(z.object({ id: z.string(), x: z.number().optional(), y: z.number().optional(), dx: z.number().optional(), dy: z.number().optional() })).min(1) });
 const groupNodesSchema = z.object({ ids: z.array(z.string()).min(1), title: z.string().optional() });
 const ungroupNodesSchema = z.object({ ids: z.array(z.string()).min(1) });
@@ -80,7 +81,7 @@ const generationFlowSchema = z.object({
 export const toolInputSchemas = {
     canvas_get_state: z.object({ ids: z.array(z.string()).optional(), types: z.array(nodeTypeSchema).optional(), selectedOnly: z.boolean().optional(), groupId: z.string().optional(), keyword: z.string().optional(), includeConnections: z.boolean().optional(), offset: z.number().int().min(0).optional() }),
     canvas_get_nodes: z.object({ ids: z.array(z.string()).min(1).max(50) }),
-    canvas_list_models: z.object({ capability: generationModeSchema.optional(), keyword: z.string().optional() }),
+    canvas_list_models: z.object({ capability: listModelsCapabilitySchema.optional(), keyword: z.string().optional() }),
     canvas_apply_ops: z.object({ ops: z.array(canvasOpSchema).max(200) }),
     canvas_list_references: z.object({}),
     canvas_insert_media: z.object({ assetId: z.string().optional(), storageKey: z.string().optional(), title: z.string().optional(), x: z.number().optional(), y: z.number().optional() }),

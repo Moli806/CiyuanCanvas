@@ -94,7 +94,7 @@ export function CiyuanCreateShortcuts() {
                     <ArrowRight className="size-4 text-white/80 transition-transform group-hover:translate-x-0.5" />
                 </div>
                 <div className="relative z-10 mt-6">
-                    <h3 className="text-base font-semibold text-white">词元画布 · 一键出片</h3>
+                    <h3 className="text-base font-semibold text-white">词元创作 · 一键出片</h3>
                     <p className="mt-1 text-xs leading-relaxed text-white/80">
                         角色三视图到电影短片全流程，7 节点智能工作流开箱即用
                     </p>

@@ -94,7 +94,7 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                         </>
                     ) : (
                         <>
-                            <Button variant="ghost" size="icon-xs" disabled={Boolean(deletionStatus)} onClick={() => void exportProjects([project], project.title || "词元画布")} aria-label="导出"><Download className="size-4" /></Button>
+                            <Button variant="ghost" size="icon-xs" disabled={Boolean(deletionStatus)} onClick={() => void exportProjects([project], project.title || "词元创作")} aria-label="导出"><Download className="size-4" /></Button>
                             <Button variant="ghost" size="icon-xs" disabled={Boolean(deletionStatus)} onClick={beginTitleEditing} aria-label="重命名"><Pencil className="size-4" /></Button>
                             <Button variant="ghost" size="icon-xs" disabled={deletionStatus === "pending"} aria-busy={deletionStatus === "pending"} onClick={() => setDeleteIds([project.id])} aria-label={deletionStatus === "error" ? "重试删除" : "删除"}>
                                 {deletionStatus === "pending" ? <LoaderCircle className="size-4 animate-spin" /> : <Trash2 className="size-4" />}

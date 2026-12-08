@@ -66,6 +66,8 @@ export const nodeMetadataSchema = z.object({
     audioVoice: z.string().optional(),
     audioFormat: z.string().optional(),
     audioSpeed: z.string().optional(),
+    audioDuration: z.string().optional(),
+    audioSampleRate: z.string().optional(),
     audioInstructions: z.string().optional(),
     references: z.array(canvasMediaReferenceSchema).optional(),
     attachments: z.array(z.object({ slot: z.string(), storageKey: z.string() })).optional(),

@@ -110,7 +110,7 @@ export function CiyuanGate({ children }: { children: ReactNode }) {
         <div className="flex h-dvh flex-col items-center justify-center gap-5 bg-background px-6 text-center text-foreground">
             <div className="flex items-center gap-2 text-lg font-semibold">
                 <BrandLogo className="size-8" />
-                <span>词元画布</span>
+                <span>词元创作</span>
             </div>
             {status === "error" ? (
                 <>

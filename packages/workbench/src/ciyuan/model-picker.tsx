@@ -16,6 +16,9 @@ import { useCiyuanStore } from "./store";
 export type ModelPickerPricingContext = {
     hasReferenceVideo?: boolean;
     resolution?: string;
+    charTier?: string;
+    quality?: string;
+    texture?: string;
     params?: Record<string, unknown>;
     showTriggerPrice?: boolean;
     showDropdownPrice?: boolean;
@@ -27,6 +30,7 @@ type CiyuanModelPickerProps = {
     value?: string;
     onChange: (model: string) => void;
     capability?: ModelCapability;
+    filter?: (modelName: string) => boolean;
     className?: string;
     fullWidth?: boolean;
     placeholder?: string;
@@ -41,25 +45,63 @@ export const CIYUAN_PRICE_UNIT_LABELS: Record<ModelPriceUnit, string> = {
     request: "次",
 };
 
-// 模型家族保持固定展示顺序；同家族内依次按版本号、fast 变体、清晰度与后缀排列。
-const MODEL_FAMILY_ORDER = ["gpt-image", "banana", "Wan-", "Kling-", "Seedance-", "MiniMax-", "Omini-", "视频超分", "gpt-", "claude-", "gemini-", "Deepseek-", "Suno-"];
+// 模型家族保持固定展示顺序；同家族内依次按品牌前缀、版本号、fast 变体、清晰度与后缀排列。
+const MODEL_FAMILY_ORDER = [
+    "gpt-image",
+    "banana",
+    "Seedream-",
+    "ImageMax-",
+    "Anycook-",
+    "Qwen-Image",
+    "Midjourney-",
+    "图片超清",
+    "Wan-",
+    "Kling-",
+    "Seedance-",
+    "HappyHorse-",
+    "HappyWan-",
+    "Vidu-",
+    "MiniMax-H",
+    "Omini-",
+    "视频超分",
+    "深度动作捕捉",
+    "SeedMusic-",
+    "Seed-Audio-",
+    "Seed-TTS-",
+    "Qwen-TTS",
+    "Seed3D-",
+    "gpt-",
+    "claude-",
+    "gemini-",
+    "Deepseek-",
+    "qwen",
+    "Hy",
+    "glm-",
+    "MiniMax-",
+    "kimi-",
+    "Step-",
+    "mimo-",
+    "Suno-",
+];
 
 function modelSortValue(name: string) {
     const lower = name.toLowerCase();
     const familyIndex = MODEL_FAMILY_ORDER.findIndex((prefix) => lower.startsWith(prefix.toLowerCase()));
     const family = familyIndex >= 0 ? familyIndex : MODEL_FAMILY_ORDER.length;
+    const brandPrefix = lower.replace(/[\d._-].*$/, "") || lower;
     const versionMatch = name.match(/(\d+(?:\.\d+)?)(.*)$/);
     const version = versionMatch ? Number(versionMatch[1]) : 0;
     const rest = versionMatch ? versionMatch[2] : name;
     const resolution = Number(name.match(/(\d{3,4})p/i)?.[1] || 0);
     const fast = /fast/i.test(name) ? 1 : 0;
-    return { family, version, fast, resolution, rest };
+    return { family, brandPrefix, version, fast, resolution, rest };
 }
 
 export function compareModelNames(left: string, right: string) {
     const a = modelSortValue(left);
     const b = modelSortValue(right);
     if (a.family !== b.family) return a.family - b.family;
+    if (a.brandPrefix !== b.brandPrefix) return a.brandPrefix.localeCompare(b.brandPrefix, undefined, { sensitivity: "base" });
     if (a.version !== b.version) return a.version - b.version;
     if (a.fast !== b.fast) return a.fast - b.fast;
     if (a.resolution !== b.resolution) return a.resolution - b.resolution;
@@ -89,6 +131,7 @@ export function CiyuanModelPicker({
     value,
     onChange,
     capability,
+    filter,
     className,
     fullWidth = false,
     placeholder,
@@ -128,13 +171,17 @@ export function CiyuanModelPicker({
 
     const options = useMemo(() => {
         const models = Array.from(
-            new Set([
-                ...(config.channelMode === "local" && !capability ? [value] : []),
-                ...selectableModelsByCapability(config, capability),
-            ].filter((model): model is string => Boolean(model))),
+            new Set(
+                [
+                    ...(config.channelMode === "local" && !capability && value ? [value] : []),
+                    ...selectableModelsByCapability(config, capability),
+                ]
+                    .filter((model): model is string => Boolean(model))
+                    .filter((model) => !filter || filter(modelOptionName(model))),
+            ),
         );
         return models.sort((left, right) => compareModelNames(modelOptionName(left), modelOptionName(right)));
-    }, [capability, config, value]);
+    }, [capability, config, filter, value]);
 
     const keyword = search.trim().toLowerCase();
     const visibleOptions = useMemo(
@@ -145,7 +192,7 @@ export function CiyuanModelPicker({
     const selected = current && options.includes(current) ? current : "";
     const pickerPlaceholder = placeholder || "选择模型";
 
-    const supportsPrice = capability === "image" || capability === "video";
+    const supportsPrice = capability === "image" || capability === "video" || capability === "audio" || capability === "model3d";
     const showDropdownPrice = pricingContext?.showDropdownPrice ?? supportsPrice;
     const showTriggerPrice = pricingContext?.showTriggerPrice ?? supportsPrice;
 
@@ -172,6 +219,9 @@ export function CiyuanModelPicker({
             capability,
             hasReferenceVideo: pricingContext?.hasReferenceVideo,
             resolution: allowResolutionRange ? undefined : pricingContext?.resolution,
+            charTier: pricingContext?.charTier,
+            quality: pricingContext?.quality,
+            texture: pricingContext?.texture,
             userGroup,
             groupRatios,
             autoGroups,

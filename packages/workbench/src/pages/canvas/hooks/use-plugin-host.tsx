@@ -103,5 +103,5 @@ function NodePanel({ node, definition, record, host, theme, onImageSettingsOpenC
             <Panel ctx={ctx} onClose={ctx.closePanel} />
         </Dialog.Content></Dialog.Portal>
     </Dialog.Root>;
-    return Panel ? <Panel ctx={ctx} onClose={ctx.closePanel} /> : <CanvasNodePromptPanel ctx={ctx} mode={definition.useBuiltinPanel!.mode} onImageSettingsOpenChange={changeImageSettings} />;
+    return Panel ? <Panel ctx={ctx} onClose={ctx.closePanel} /> : definition.useBuiltinPanel!.mode === "model3d" ? null : <CanvasNodePromptPanel ctx={ctx} mode={definition.useBuiltinPanel!.mode} onImageSettingsOpenChange={changeImageSettings} />;
 }

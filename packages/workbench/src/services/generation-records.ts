@@ -8,11 +8,14 @@ export const submittingRecords = new Set<string>();
 
 const recordWrites = new Map<string, Promise<unknown>>();
 
+export type RecordKind = "image" | "video" | "audio" | "model3d";
+
 /** 同一条记录的更新按顺序读取、修改、写回；记录已被删除或不属于这次生成时返回 false。 */
-export function updateGenerationRecord<T extends { generationId: string }>(kind: "image" | "video" | "audio", id: string, generationId: string, update: (row: T) => T) {
+export function updateGenerationRecord<T extends { generationId: string }>(kind: RecordKind, id: string, generationId: string, update: (row: T) => T) {
     const key = `${kind}:${id}`;
     const write = (recordWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
         const store = recordStore(kind);
+        if (!store) return false;
         const row = await store.getItem<T>(id);
         if (!row || row.generationId !== generationId) return false;
         await store.setItem(id, update(row));
@@ -27,7 +30,7 @@ export class GenerationRecordDeletion {
     private readonly remaining: Set<string>;
     busy = false;
 
-    constructor(private readonly kind: "image" | "video" | "audio", ids: readonly string[]) {
+    constructor(private readonly kind: RecordKind, ids: readonly string[]) {
         this.ids = [...ids];
         this.remaining = new Set(ids);
     }
@@ -35,6 +38,7 @@ export class GenerationRecordDeletion {
     async remove(signal: AbortSignal) {
         signal.throwIfAborted();
         const store = recordStore(this.kind);
+        if (!store) return;
         const results = await Promise.allSettled(Array.from(this.remaining, async (id) => {
             await store.removeItem(id);
             this.remaining.delete(id);
@@ -66,25 +70,33 @@ export function hasUnverifiedVideoTask(record: RecordStatus) {
     return record.status === "pending" && !record.taskId && !!record.task && !videoChannelFingerprintSchema.safeParse(record.task.channelFingerprint).success;
 }
 
-function recordStore(kind: "image" | "video" | "audio") {
-    return kind === "image" ? storage.imageRecords : kind === "video" ? storage.videoRecords : storage.audioRecords;
+function recordStore(kind: RecordKind) {
+    return kind === "image"
+        ? storage.imageRecords
+        : kind === "video"
+          ? storage.videoRecords
+          : kind === "audio"
+            ? storage.audioRecords
+            : storage.model3dRecords;
 }
 
-export async function readGenerationRecords<T extends RecordStatus>(kind: "image" | "video" | "audio", signal?: AbortSignal): Promise<T[]> {
+export async function readGenerationRecords<T extends RecordStatus>(kind: RecordKind, signal?: AbortSignal): Promise<T[]> {
     signal?.throwIfAborted();
     const collection = recordStore(kind);
+    if (!collection) return [];
     const records: T[] = [];
     try {
         await collection.iterate<T, void>((record) => {
             const hasReplay = Boolean(record.requestIds?.length || record.slots?.some((slot) => Boolean(slot.requestId)));
-            records.push(record.status === "pending" && (kind === "audio" || !record.tasks?.length && !record.taskId && !record.task && !hasReplay) && !submittingRecords.has(record.id) ? { ...record, status: "interrupted" } : record);
+            records.push(record.status === "pending" && (kind === "audio" || kind === "model3d" || !record.tasks?.length && !record.taskId && !record.task && !hasReplay) && !submittingRecords.has(record.id) ? { ...record, status: "interrupted" } : record);
         });
     } finally { signal?.throwIfAborted(); }
     return records.sort((a, b) => b.createdAt - a.createdAt);
 }
 
-export async function readWorkbenchStatus(kind: "image" | "video" | "audio", recordId?: string, signal?: AbortSignal) {
+export async function readWorkbenchStatus(kind: RecordKind, recordId?: string, signal?: AbortSignal) {
     const collection = recordStore(kind);
+    if (!collection) return [];
     const records: RecordStatus[] = [];
     if (recordId) {
         const record = await collection.getItem<RecordStatus>(recordId);

@@ -29,7 +29,14 @@ export type AiConfig = {
     audioVoice: string;
     audioFormat: string;
     audioSpeed: string;
+    audioDuration?: string;
+    audioSampleRate?: string;
     audioInstructions: string;
+    model3dModel: string;
+    model3dQuality: string;
+    model3dSmoothness: string;
+    model3dTexture: string;
+    model3dFormat: string;
     videoSize: string;
     videoSeconds: string;
     vquality: string;
@@ -66,10 +73,17 @@ export const defaultConfig: AiConfig = {
     videoModel: "",
     textModel: "",
     audioModel: "",
-    audioVoice: "alloy",
+    audioVoice: "",
     audioFormat: "mp3",
     audioSpeed: "1",
+    audioDuration: "60",
+    audioSampleRate: "44100",
     audioInstructions: "",
+    model3dModel: "",
+    model3dQuality: "medium",
+    model3dSmoothness: "smooth",
+    model3dTexture: "standard",
+    model3dFormat: "glb",
     videoSize: "1280x720",
     videoSeconds: "6",
     vquality: "720",
@@ -130,7 +144,15 @@ export function modelCapabilityOf(config: AiConfig, value: string): ModelCapabil
 }
 
 export function resolveModelForCapability(config: AiConfig, currentModel: string | undefined, capability: ModelCapability) {
-    const defaultModel = capability === "image" ? config.imageModel : capability === "video" ? config.videoModel : capability === "audio" ? config.audioModel : config.textModel;
+    const defaultModel = capability === "image"
+        ? config.imageModel
+        : capability === "video"
+          ? config.videoModel
+          : capability === "audio"
+            ? config.audioModel
+            : capability === "model3d"
+              ? config.model3dModel
+              : config.textModel;
     for (const model of [currentModel, defaultModel]) {
         if (!model) continue;
         const configuredCapability = modelCapabilityOf(config, model);
@@ -337,6 +359,7 @@ function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
         videoModel: pickDefaultModel(next, "video", config.videoModel),
         textModel: pickDefaultModel(next, "text", config.textModel),
         audioModel: pickDefaultModel(next, "audio", config.audioModel),
+        model3dModel: pickDefaultModel(next, "model3d", config.model3dModel),
     };
 }
 

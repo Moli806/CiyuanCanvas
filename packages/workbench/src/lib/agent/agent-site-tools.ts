@@ -9,9 +9,60 @@ import { createImageThumbnail } from "@workbench/lib/image-thumbnail";
 import { blobToDataUrl, readImageBlob } from "@workbench/services/image-storage";
 import { nextCanvasX } from "@infinite-canvas/shared/canvas/tools/tools";
 import type { CanvasAgentSnapshot } from "@workbench/lib/canvas/canvas-agent-ops";
+import { getCiyuanVoicePresets } from "@workbench/ciyuan/audio-spec";
+import { getCiyuanModel } from "@workbench/ciyuan/catalog";
 import { useAssetStore, type Asset } from "@workbench/stores/use-asset-store";
-import { modelOptionLabel, selectableModelsByCapability, useConfigStore } from "@workbench/stores/use-config-store";
+import { modelOptionLabel, modelOptionName, selectableModelsByCapability, useConfigStore } from "@workbench/stores/use-config-store";
 import { readWorkbenchStatus, type GenerationStatus } from "@workbench/services/generation-records";
+
+function audioModelMetadata(modelName: string) {
+    const spec = getCiyuanModel(modelName)?.audio;
+    if (!spec) return {};
+    return {
+        audioMode: spec.mode,
+        audioSpec: {
+            mode: spec.mode,
+            ...(spec.max_prompt ? { maxPrompt: spec.max_prompt } : {}),
+            ...(spec.min_duration ? { minDuration: spec.min_duration } : {}),
+            ...(spec.max_duration ? { maxDuration: spec.max_duration } : {}),
+            ...(spec.default_duration ? { defaultDuration: spec.default_duration } : {}),
+            ...(spec.supports_voice !== undefined ? { supportsVoice: spec.supports_voice } : {}),
+            ...(spec.supports_format !== undefined ? { supportsFormat: spec.supports_format } : {}),
+            ...(spec.formats?.length ? { formats: spec.formats } : {}),
+            ...(spec.sample_rates?.length ? { sampleRates: spec.sample_rates } : {}),
+            ...(spec.mode === "tts" && spec.supports_voice !== false
+                ? {
+                      recommendedVoices: getCiyuanVoicePresets(modelName).map(({ id, label, gender, category }) => ({
+                          id,
+                          label,
+                          gender,
+                          ...(category ? { category } : {}),
+                      })),
+                  }
+                : {}),
+        },
+    };
+}
+
+function model3dModelMetadata(modelName: string) {
+    const spec = getCiyuanModel(modelName)?.model3d;
+    if (!spec) return {};
+    return {
+        model3dSpec: {
+            minImages: spec.min_images ?? 1,
+            maxImages: spec.max_images ?? 6,
+            promptOptional: spec.prompt_optional ?? true,
+            ...(spec.qualities?.length ? { qualities: spec.qualities } : {}),
+            ...(spec.default_quality ? { defaultQuality: spec.default_quality } : {}),
+            ...(spec.smoothness?.length ? { smoothness: spec.smoothness } : {}),
+            ...(spec.default_smoothness ? { defaultSmoothness: spec.default_smoothness } : {}),
+            ...(spec.textures?.length ? { textures: spec.textures } : {}),
+            ...(spec.default_texture ? { defaultTexture: spec.default_texture } : {}),
+            ...(spec.views?.length ? { views: spec.views } : {}),
+            ...(spec.formats?.length ? { formats: spec.formats } : {}),
+        },
+    };
+}
 
 export const SITE_TOOL_NAMES = [
     "canvas_list_models",
@@ -38,9 +89,25 @@ export async function runSiteTool(name: SiteToolName, input: SiteToolInput, cont
     switch (name) {
         case "canvas_list_models": {
             const { config } = useConfigStore.getState();
-            const capabilities = input.capability ? [input.capability as "text" | "image" | "video" | "audio"] : ["text", "image", "video", "audio"] as const;
+            const capabilities = input.capability
+                ? [input.capability as "text" | "image" | "video" | "audio" | "model3d"]
+                : (["text", "image", "video", "audio", "model3d"] as const);
             const keyword = (input.keyword as string | undefined)?.toLowerCase();
-            return { models: capabilities.flatMap((capability) => selectableModelsByCapability(config, capability).map((id) => ({ id, capability, label: modelOptionLabel(config, id), selected: config[`${capability}Model`] === id }))).filter((model) => !keyword || model.label.toLowerCase().includes(keyword)) };
+            return {
+                models: capabilities.flatMap((capability) =>
+                    selectableModelsByCapability(config, capability).map((id) => ({
+                        id,
+                        capability,
+                        label: modelOptionLabel(config, id),
+                        selected: config[`${capability}Model`] === id,
+                        ...(capability === "audio"
+                            ? audioModelMetadata(modelOptionName(id))
+                            : capability === "model3d"
+                              ? model3dModelMetadata(modelOptionName(id))
+                              : {}),
+                    })),
+                ).filter((model) => !keyword || model.label.toLowerCase().includes(keyword)),
+            };
         }
         case "canvas_list_references": {
             if (!context.canvasSnapshot) throw new Error("CANVAS_NOT_OPEN");

@@ -24,7 +24,7 @@ import { requestEdit, requestGeneration, requestImageQuestion } from "@workbench
 import { requestAudioGeneration } from "@workbench/services/api/audio";
 import { createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
 import { CANVAS_VIDEO_MIRROR_MAX_BYTES, isCiyuanAssetUrl, mirrorToCanvasAssets } from "@workbench/ciyuan/asset-mirror";
-import { getCiyuanModel } from "@workbench/ciyuan/catalog";
+import { getCiyuanModel, getImageMinReferences, isImagePromptOptional } from "@workbench/ciyuan/catalog";
 import { useTaskProgressStore } from "@workbench/ciyuan/task-progress-store";
 import type { TaskProgressUpdate } from "@workbench/services/api/models/types";
 import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
@@ -246,11 +246,21 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         if (!request || request.controller.signal !== signal || session.getSnapshot().nodes.find((node) => node.id === nodeId)?.type !== CanvasNodeType.Audio) throw new PluginError("PLUGIN_INACTIVE");
         request.mediaTarget = { type: CanvasNodeType.Audio, revision: session.getSnapshot().revision };
         const options = task.options(nodeId, sourceId, signal);
-        const result = await requestAudioGeneration(config, prompt, options);
-        await session.commitMediaResult(await withCanvasAssetMirror({ input: result }, "audio", signal), signal, (audio) => applyResult(nodeId, "audio", signal, (nodes) =>
-            nodes.map((node) => node.id === nodeId && node.type === CanvasNodeType.Audio
-                ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt, ...buildAudioGenerationMetadata(config) } } : node), options.taskId),
-            mediaReceipt(nodeId, signal, options.taskId, onAccepted));
+        const progressKey = `node:${nodeId}`;
+        const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
+        try {
+            const result = await requestAudioGeneration(config, prompt, { ...options, onProgress });
+            const committedSource: { input: Blob | string } | { external: UploadedFile } =
+                typeof result === "string" && !isCiyuanAssetUrl(result) && /^https?:\/\//i.test(result)
+                    ? { external: { url: result, bytes: 0, mimeType: "" } }
+                    : { input: result };
+            await session.commitMediaResult(await withCanvasAssetMirror(committedSource, "audio", signal), signal, (audio) => applyResult(nodeId, "audio", signal, (nodes) =>
+                nodes.map((node) => node.id === nodeId && node.type === CanvasNodeType.Audio
+                    ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt, ...buildAudioGenerationMetadata(config) } } : node), options.taskId),
+                mediaReceipt(nodeId, signal, options.taskId, onAccepted));
+        } finally {
+            useTaskProgressStore.getState().clearProgress(progressKey);
+        }
     }, [session, task.options, applyResult, mediaReceipt]);
 
     const completeVideoNodeTask = useCallback(
@@ -483,8 +493,11 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 y: sourceNode.position.y + sourceNode.height / 2,
             });
             const rootId = target.id;
-            const activeVideoSpec = mode === "video" ? getCiyuanModel(modelOptionName(generationConfig.model))?.video : undefined;
-            const effectivePrompt = activeVideoSpec?.prompt_optional ? "" : generationContext.prompt;
+            const activeModelName = modelOptionName(generationConfig.model);
+            const activeVideoSpec = mode === "video" ? getCiyuanModel(activeModelName)?.video : undefined;
+            const activeImageSpec = mode === "image" ? getCiyuanModel(activeModelName)?.image : undefined;
+            const promptOptional = Boolean(activeVideoSpec?.prompt_optional || (mode === "image" && isImagePromptOptional(activeModelName, activeImageSpec)));
+            const effectivePrompt = promptOptional ? "" : generationContext.prompt;
             if (mode === "video" && activeVideoSpec) {
                 if (activeVideoSpec.max_images === 0 && generationContext.referenceImages.length > 0) {
                     toast.warning("当前模型不支持参考图，请先断开图片节点，仅连接源视频节点。", workbenchMessageOptions.warning);
@@ -499,7 +512,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             setRunningNodeId(nodeId);
             const controller = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), AbortSignal.any([commandContext.signal, generationContext.signal, ...(sourceResource ? [sourceResource.signal] : [])]));
             const begin = (metadata: CanvasNodeMetadata) => {
-                const changes = { status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: activeVideoSpec?.prompt_optional ? "" : prompt, ...metadata };
+                const changes = { status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: promptOptional ? "" : prompt, ...metadata };
                 if (rootId === nodeId) {
                     commitCanvas([{ type: "update_node", id: nodeId, metadata: changes }]);
                 } else {
@@ -519,6 +532,11 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     const sourceReference = sourceResource?.kind === "image" && (sourceResource.storageKey || sourceResource.url)
                         ? [{ id: sourceNode.id, name: `${sourceNode.title || sourceNode.id}.png`, type: sourceNode.metadata?.mimeType || "image/png", dataUrl: sourceResource.url, storageKey: sourceResource.storageKey }] : [];
                     const referenceImages = [...new Map([...sourceReference, ...generationContext.referenceImages].map((image) => [image.id, image])).values()];
+                    const minImages = getImageMinReferences(activeModelName, activeImageSpec);
+                    if (minImages > 0 && referenceImages.length < minImages) {
+                        toast.warning(`当前模型至少需要 ${minImages} 张图片。`, workbenchMessageOptions.warning);
+                        throw new PluginError("PLUGIN_OPERATION_FAILED");
+                    }
                     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
                     const generationMetadata = buildImageGenerationMetadata(generationType, generationConfig, count, referenceImages);
                     const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
@@ -783,8 +801,10 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             }
 
             const context = hasSavedImageMetadata ? null : buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, node.metadata?.composerContent ?? node.metadata?.prompt ?? "", commandContext.scope);
-            const retryVideoSpec = node.type === CanvasNodeType.Video ? getCiyuanModel(modelOptionName(generationConfig.model))?.video : undefined;
-            const retryPromptOptional = Boolean(retryVideoSpec?.prompt_optional);
+            const retryModelName = modelOptionName(generationConfig.model);
+            const retryVideoSpec = node.type === CanvasNodeType.Video ? getCiyuanModel(retryModelName)?.video : undefined;
+            const retryImageSpec = node.type === CanvasNodeType.Image ? getCiyuanModel(retryModelName)?.image : undefined;
+            const retryPromptOptional = Boolean(retryVideoSpec?.prompt_optional || (node.type === CanvasNodeType.Image && isImagePromptOptional(retryModelName, retryImageSpec)));
             const rawPrompt = savedImageMetadata?.prompt || context?.prompt || "";
             const prompt = retryPromptOptional ? "" : rawPrompt;
             if (!prompt && !retryPromptOptional) {

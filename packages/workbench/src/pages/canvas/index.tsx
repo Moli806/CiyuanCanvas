@@ -71,7 +71,7 @@ export default function CanvasPage() {
         const query = agentQuery;
         void Promise.resolve().then(async () => {
             if (scope.signal.aborted) return;
-            const id = recent ?? await createProject(`词元画布 ${useCanvasStore.getState().projects.length + 1}`);
+            const id = recent ?? await createProject(`词元创作 ${useCanvasStore.getState().projects.length + 1}`);
             if (scope.signal.aborted) return;
             if (id) navigate(`/canvas/${id}${query}`);
             else setFailedAutoScope(scope);
@@ -119,7 +119,7 @@ export default function CanvasPage() {
                     <div className="flex flex-wrap items-center gap-2">
                         {selectedIds.length ? (
                             <>
-                                <Button variant="outline" disabled={!hydrated} onClick={() => void exportProjects(projects.filter((project) => selectedIds.includes(project.id)), `词元画布-${selectedIds.length}`)}>
+                                <Button variant="outline" disabled={!hydrated} onClick={() => void exportProjects(projects.filter((project) => selectedIds.includes(project.id)), `词元创作-${selectedIds.length}`)}>
                                     <Download className="size-4" />导出选中
                                 </Button>
                                 <Button variant="outline" disabled={!hydrated} onClick={() => setDeleteIds(selectedIds)}>

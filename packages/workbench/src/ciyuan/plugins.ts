@@ -63,7 +63,7 @@ async function browserFetchResource(url: string, signal?: AbortSignal): Promise<
     return response;
 }
 
-/** 词元画布插件适配器：管理员维护主站全局插件库，普通用户仅可按个人偏好本地开关。 */
+/** 词元创作插件适配器：管理员维护主站全局插件库，普通用户仅可按个人偏好本地开关。 */
 export function createCiyuanPlugins(options?: CiyuanPluginsOptions): PluginAdapter {
     const assertAdmin = async () => {
         if (!(await resolveIsAdmin(options))) {

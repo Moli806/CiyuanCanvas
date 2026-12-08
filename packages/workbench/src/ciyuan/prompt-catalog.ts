@@ -2,7 +2,7 @@ import { resolvePromptLibraryAsset } from "@workbench/ciyuan/prompt-library";
 import { PRESET_ASSETS, PRESET_PROMPTS } from "@workbench/ciyuan/preset-workflow";
 import type { Prompt } from "@workbench/services/api/prompts";
 
-/** 词元画布站内自带的 12 条中文本地范例（零外部依赖，涵盖官方预设、视频运镜/短剧分镜与电商实拍）。 */
+/** 词元创作站内自带的 12 条中文本地范例（零外部依赖，涵盖官方预设、视频运镜/短剧分镜与电商实拍）。 */
 export function getCiyuanPromptCatalog(): Prompt[] {
     const entries: Array<{
         id: string;

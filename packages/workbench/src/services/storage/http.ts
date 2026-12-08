@@ -168,7 +168,7 @@ export function createHttpStorage(): StorageAdapter {
         preferences,
         images: collection("images"), previews: collection("previews"), media: collection("media"),
         agentRecords: collection("agentRecords"),
-        imageRecords: collection("imageRecords"), videoRecords: collection("videoRecords"), audioRecords: collection("audioRecords"),
+        imageRecords: collection("imageRecords"), videoRecords: collection("videoRecords"), audioRecords: collection("audioRecords"), model3dRecords: collection("model3dRecords"),
         chats: {
             ...collection("chats"),
             async setItem<T>(id: string, value: T) {

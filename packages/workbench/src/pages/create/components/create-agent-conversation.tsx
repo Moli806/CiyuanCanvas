@@ -16,7 +16,10 @@ import { Tool, ToolContent, ToolHeader, ToolInput, ToolOutput } from "@workbench
 const toolLabels: Record<string, string> = {
     generate_image: "生成图片",
     generate_video: "提交视频",
+    generate_music: "生成音乐",
+    generate_speech: "生成语音",
     generate_audio: "生成音频",
+    generate_3d: "生成 3D 模型",
     list_models: "查询模型",
     search_prompts: "搜索提示词",
     add_asset: "写入资产",
@@ -103,7 +106,7 @@ function AgentItem({ item, logs, config, actions, onConfirmGeneration, onRejectG
 
 const toolStates = { running: "input-available", generating: "input-available", waiting: "approval-requested", failed: "output-error", rejected: "output-denied", done: "output-available" } as const;
 
-const generationTools = new Set(["generate_image", "generate_video", "generate_audio"]);
+const generationTools = new Set(["generate_image", "generate_video", "generate_music", "generate_speech", "generate_audio", "generate_3d"]);
 
 function ToolItem({ item, logs, config, actions, onConfirmGeneration, onRejectGeneration }: {
     item: Extract<CreateAgentItem, { role: "tool" }>;

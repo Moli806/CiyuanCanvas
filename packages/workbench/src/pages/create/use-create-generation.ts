@@ -21,10 +21,12 @@ import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@workben
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
-import { buildAudioLog, buildImageLog, buildVideoLog, serializeLog, type AudioLog, type CreateLog, type ImageLog, type VideoLog } from "@workbench/services/create/logs";
+import { requestCiyuanModel3DGeneration } from "@workbench/ciyuan/model-call";
+import { buildAudioLog, buildImageLog, buildModel3DLog, buildVideoLog, serializeLog, type AudioLog, type CreateLog, type ImageLog, type Model3DLog, type VideoLog } from "@workbench/services/create/logs";
 import { prepareImageResult } from "./image-result";
 import { prepareVideoResult, saveVideoChange, type VideoChange, type VideoDelivery } from "./video-result";
 import { prepareAudioResult, saveAudioChange } from "./audio-result";
+import { prepareModel3DResult, saveModel3DChange } from "./model3d-result";
 
 type RecordsApi = {
     upsert: (log: CreateLog) => void;
@@ -38,6 +40,7 @@ export type LogOptions = {
     references: ReferenceImage[];
     videos?: ReferenceVideo[];
     audios?: ReferenceAudio[];
+    views?: string[];
     onStarted?: () => void;
     onLog?: (log: CreateLog) => void;
     overrides?: Partial<AiConfig>;
@@ -153,8 +156,18 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         const stored = await storage.audioRecords.getItem<AudioLog>(id);
         return stored ? { ...stored, kind: "audio" as const } : null;
     };
+    const readModel3DLog = async (id: string) => {
+        const stored = await storage.model3dRecords?.getItem<Model3DLog>(id);
+        return stored ? { ...stored, kind: "model3d" as const } : null;
+    };
     const syncLog = async (log: CreateLog) => {
-        const stored = log.kind === "image" ? await readImageLog(log.id) : log.kind === "video" ? await readVideoLog(log.id) : await readAudioLog(log.id);
+        const stored = log.kind === "image"
+            ? await readImageLog(log.id)
+            : log.kind === "video"
+              ? await readVideoLog(log.id)
+              : log.kind === "audio"
+                ? await readAudioLog(log.id)
+                : await readModel3DLog(log.id);
         if (stored) records.upsert(stored);
         else records.remove([log.id]);
     };
@@ -451,7 +464,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         const modelName = modelOptionName(model);
         const spec = getCiyuanModel(modelName)?.video;
         if (!spec || spec.spec_required) {
-            toast.error(spec?.spec_required ? `${modelName} 待补充画布规格` : `词元画布未开放该视频模型：${modelName}`, workbenchMessageOptions.error);
+            toast.error(spec?.spec_required ? `${modelName} 待补充画布规格` : `词元创作未开放该视频模型：${modelName}`, workbenchMessageOptions.error);
             return;
         }
         const videos = options.videos || [];
@@ -550,11 +563,13 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         records.upsert(log);
         submittingRecords.add(log.id);
         const signal = pageSignal.current.signal;
+        const progressKey = `audio:${log.id}`;
+        const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
         try {
             await storage.audioRecords.setItem(log.id, serializeLog(log));
             notifyCreateSessionsChanged();
             options.onStarted?.();
-            const result = await requestAudioGeneration({ ...activeConfig, model }, options.prompt, { signal });
+            const result = await requestAudioGeneration({ ...activeConfig, model }, options.prompt, { signal, onProgress });
             const audio = await prepareAudioResult(log.generationId, result);
             await saveAudioChange(log.id, log.generationId, Date.now() - log.createdAt, { status: "success", audio });
             await syncLog(log);
@@ -566,7 +581,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             if (!signal.aborted) toast.success("音频已生成", workbenchMessageOptions.success);
         } catch (error) {
             if (signal.aborted) return;
-            const detail = error instanceof ModelExecutionError ? error.message : "音频生成未完成，请检查生成设置后重试。";
+            const detail = readExecutionError(error, "音频生成未完成，请检查生成设置后重试。");
             try {
                 await saveAudioChange(log.id, log.generationId, Date.now() - log.createdAt, { status: "failed", error: detail });
                 await syncLog(log);
@@ -575,6 +590,61 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             }
             toast.error(detail, workbenchMessageOptions.error);
         } finally {
+            useTaskProgressStore.getState().clearProgress(progressKey);
+            generating.current = false;
+            submittingRecords.delete(log.id);
+            finishSession(log.sessionId || "");
+        }
+    }
+
+    async function generateModel3D(options: LogOptions) {
+        const activeConfig = { ...config, ...options.overrides };
+        const model = activeConfig.model3dModel || activeConfig.model;
+        if (getModelConfigIssue(activeConfig, model)) {
+            openConfigDialog(true, "builtin:channels", model);
+            return;
+        }
+        if (generating.current) return;
+        const modelName = modelOptionName(model);
+        const log = buildModel3DLog(options.prompt, model, activeConfig, options.references, options.sessionId, options.views);
+        options.onLog?.(log);
+        generating.current = true;
+        startSession(log.sessionId || "");
+        records.upsert(log);
+        submittingRecords.add(log.id);
+        const signal = pageSignal.current.signal;
+        const progressKey = `model3d:${log.id}`;
+        const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
+        try {
+            await storage.model3dRecords?.setItem(log.id, serializeLog(log));
+            notifyCreateSessionsChanged();
+            options.onStarted?.();
+            const mediaInputs = options.references.map((item) => ({
+                storageKey: item.storageKey,
+                url: item.url || item.dataUrl,
+                mimeType: item.type,
+            }));
+            const result = await requestCiyuanModel3DGeneration(activeConfig, modelName, mediaInputs, {
+                views: options.views,
+                signal,
+                onProgress,
+            });
+            const model3d = await prepareModel3DResult(log.generationId, result);
+            await saveModel3DChange(log.id, log.generationId, Date.now() - log.createdAt, { status: "success", model3d });
+            await syncLog(log);
+            if (!signal.aborted) toast.success("3D 模型已生成", workbenchMessageOptions.success);
+        } catch (error) {
+            if (signal.aborted) return;
+            const detail = readExecutionError(error, "3D 模型生成未完成，请检查生成设置后重试。");
+            try {
+                await saveModel3DChange(log.id, log.generationId, Date.now() - log.createdAt, { status: "failed", error: detail });
+                await syncLog(log);
+            } catch (saveError) {
+                console.error("[create] save model3d result", saveError);
+            }
+            toast.error(detail, workbenchMessageOptions.error);
+        } finally {
+            useTaskProgressStore.getState().clearProgress(progressKey);
             generating.current = false;
             submittingRecords.delete(log.id);
             finishSession(log.sessionId || "");
@@ -593,7 +663,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             }
             return;
         }
-        if (log.kind === "audio") return;
+        if (log.kind === "audio" || log.kind === "model3d") return;
         if (!(log.taskId && models.tasks || log.task)) return;
         void pollVideoLog(log);
     }
@@ -603,6 +673,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         generateImage,
         generateVideo,
         generateAudio,
+        generateModel3D,
         resume,
         waitVideoResult(log: VideoLog) { void pollVideoLog(log); },
     };

@@ -37,6 +37,9 @@ export type ModelPriceContext = {
     resolution?: string;
     seconds?: number;
     count?: number;
+    charTier?: string;
+    quality?: string;
+    texture?: string;
     userGroup?: string;
     groupRatios?: Record<string, number>;
     autoGroups?: string[];
@@ -46,6 +49,14 @@ export type ModelPriceContext = {
     spec?: CiyuanModel;
     allowResolutionRange?: boolean;
 };
+
+export function resolveAudioCharTier(text: string): "1-200" | "201-500" | "501-1000" | "1001-3000" {
+    const length = Array.from(text.trim()).length;
+    if (length <= 200) return "1-200";
+    if (length <= 500) return "201-500";
+    if (length <= 1000) return "501-1000";
+    return "1001-3000";
+}
 
 export type ResolvedModelPrice = {
     unit: ModelPriceUnit;
@@ -608,7 +619,7 @@ function selectPricingExprTarget(
     const preferPluginVariant =
         capability !== "text" &&
         Boolean(variants?.length) &&
-        (capability === "video" || capability === "audio" || spec?.transport === "media-task" || entry.ordinary_pricing === false);
+        (capability === "video" || capability === "audio" || capability === "model3d" || spec?.transport === "media-task" || entry.ordinary_pricing === false);
 
     const findUsableVariant = () => {
         if (!variants?.length || capability === "text") return null;
@@ -697,6 +708,9 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
                     requests: 1,
                     resolution: resolution || null,
                     video_input: videoInput,
+                    char_tier: context.charTier || "1-200",
+                    quality: context.quality || context.spec?.model3d?.default_quality || "medium",
+                    texture: context.texture || context.spec?.model3d?.default_texture || "standard",
                     max_mode: false,
                 },
                 vars: {

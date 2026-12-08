@@ -123,7 +123,7 @@ export function useCreateAgent({ config, openConfigDialog }: {
                 script: requestConfig.script,
                 config: requestConfig,
                 tools: createCreateAgentTools(),
-                stopWhen: hasToolCall("generate_image", "generate_video", "generate_audio"),
+                stopWhen: hasToolCall("generate_image", "generate_video", "generate_music", "generate_speech", "generate_audio"),
                 messages: [{ role: "system", content: createAgentSystemPrompt }, ...messages],
                 contextTokens: latest.contextTokens,
                 signal,
@@ -155,7 +155,7 @@ export function useCreateAgent({ config, openConfigDialog }: {
                     } else if (event.type === "tool-call") {
                         // 每次 update_plan 都在当前时间线位置新增一张规划卡片，不回头改写之前的计划。
                         const id = nanoid();
-                        const draft = event.toolName === "generate_image" || event.toolName === "generate_video" || event.toolName === "generate_audio";
+                        const draft = event.toolName === "generate_image" || event.toolName === "generate_video" || event.toolName === "generate_music" || event.toolName === "generate_speech" || event.toolName === "generate_audio";
                         toolItemIds.set(event.toolCallId, id);
                         update([...latest.items, { id, role: "tool", toolName: event.toolName, input: event.input, status: "running", createdAt: Date.now(), references: draft ? options.references : undefined }]);
                         commit(latest, true);
