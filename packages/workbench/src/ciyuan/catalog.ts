@@ -197,7 +197,7 @@ export function getCiyuanAudioModels(mode?: "music" | "tts"): CiyuanModel[] {
 }
 
 export function imageTransport(model: string) {
-    return getCiyuanModel(model)?.transport ?? (model === "banana-2.1" ? "media-task" : "openai-image");
+    return getCiyuanModel(model)?.transport ?? (model === "banana-2.1" || model === "banana-3" ? "media-task" : "openai-image");
 }
 
 export function usesSourceVideoDuration(spec?: CiyuanVideoSpec) {

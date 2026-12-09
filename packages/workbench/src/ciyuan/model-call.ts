@@ -450,6 +450,7 @@ function bananaSize(sizeInput: string, resolution?: string) {
     if (scale === "1k") return "1K";
     if (scale === "2k") return "2K";
     if (scale === "4k") return "4K";
+    if (scale === "8k") return "8K";
     return undefined;
 }
 
@@ -502,8 +503,9 @@ function parseImagePayload(payload: ImageApiResponse): string[] {
 async function generateMediaTaskImages(request: ImageModelRequest, signal?: AbortSignal, onProgress?: (update: TaskProgressUpdate) => void): Promise<string[]> {
     const model = request.call.model;
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(request.options.count)) || 1)));
-    if (model === "banana-2.1" && request.images.length > 14) {
-        throw new Error("banana-2.1 最多支持 14 张参考图");
+    const isBanana = model === "banana-2.1" || model === "banana-3";
+    if (isBanana && request.images.length > 14) {
+        throw new Error(`${model} 最多支持 14 张参考图`);
     }
     const spec = getCiyuanModel(model)?.image;
     const minImages = getImageMinReferences(model, spec);
@@ -515,8 +517,8 @@ async function generateMediaTaskImages(request: ImageModelRequest, signal?: Abor
     const sizeInput = request.options.size || request.options.ratio || "1:1";
     const selectedRatio = inferMediaRatio(request.options.ratio || sizeInput, "1:1");
     const scale = request.options.resolution ? request.options.resolution.trim().toLowerCase() : inferMediaScale(sizeInput);
-    const ratio = model === "banana-2.1" ? bananaRatio(sizeInput) : spec?.ratios?.find((item) => item === selectedRatio);
-    const imageSize = model === "banana-2.1" ? bananaSize(sizeInput, request.options.resolution) : spec?.resolutions?.find((item) => item === scale && item !== "auto")?.toUpperCase();
+    const ratio = isBanana ? bananaRatio(sizeInput) : spec?.ratios?.find((item) => item === selectedRatio);
+    const imageSize = isBanana ? bananaSize(sizeInput, request.options.resolution) : spec?.resolutions?.find((item) => item === scale && item !== "auto")?.toUpperCase();
     const results: string[] = [];
 
     for (let index = 0; index < count; index += 1) {

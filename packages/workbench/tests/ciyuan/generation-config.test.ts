@@ -190,3 +190,19 @@ test("clamps image count, quality, resolution and clears unsupported transparent
     );
     assert.equal(ratioFallback.size, "2048x2048");
 });
+
+test("supports 8k resolution preset for banana-3", () => {
+    setCiyuanCatalog([
+        {
+            id: "banana-3",
+            capability: "image",
+            transport: "media-task",
+            image: { resolutions: ["2k", "1k", "4k", "8k"], ratios: ["1:1", "16:9", "9:16", "4:3", "3:4"], max_count: 14, supports_edit: true, supports_background: false },
+        },
+    ]);
+    const next = normalizeCiyuanGenerationConfig(
+        { ...defaultConfig, model: "banana-3", size: "7680x4320", count: "1" },
+        "image",
+    );
+    assert.equal(next.size, "7680x4320");
+});
