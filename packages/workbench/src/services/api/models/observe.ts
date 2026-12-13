@@ -33,10 +33,12 @@ export function startModelCall(kind: ModelCallKind, config: ModelExecutionConfig
         fail(error: unknown, upstream?: ModelCallUpstream[]) {
             const cancelled = signal?.aborted || (error instanceof Error && ["AbortError", "CanceledError"].includes(error.name));
             const modelError = error instanceof ModelExecutionError ? error : undefined;
+            const rawMessage = error instanceof Error ? error.message.trim() : "";
+            const message = modelError ? modelError.message : (rawMessage || modelErrorMessages.MODEL_FAILED);
             finish(
                 cancelled ? "cancelled" : "failed",
                 undefined,
-                cancelled ? undefined : modelError ? modelError.message : modelErrorMessages.MODEL_FAILED,
+                cancelled ? undefined : message,
                 cancelled ? undefined : modelError?.code,
                 undefined,
                 upstream,

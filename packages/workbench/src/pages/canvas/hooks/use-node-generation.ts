@@ -7,7 +7,7 @@ import { nanoid } from "nanoid";
 import type { CommandContext, PluginCommand } from "@infinite-canvas/plugin-sdk";
 import { bindHostActions } from "@workbench/lib/canvas/host-actions";
 import { commands, nodeGenerate, nodeRetry, nodeStop, nodeOpenPanel, nodeSetTextContent } from "@infinite-canvas/plugin-sdk/builtin";
-import { PluginError, getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
+import { PluginError } from "@infinite-canvas/shared/plugins";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { CanvasNodeType, isCanvasTaskBinding, isWebVideoTaskOwner, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeImage, type CanvasNodeText, type CanvasWebVideoTask } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { NODE_DEFAULT_SIZE } from "@infinite-canvas/shared/canvas/schema/node-specs";
@@ -35,7 +35,7 @@ import { useAssetStore } from "@workbench/stores/use-asset-store";
 import { getDataUrlByteSize } from "@workbench/lib/image-utils";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
-import { buildGenerationConfig, generationReferences, getGenerationCount, hasResumableAudioTask, hasResumableImageSlots, hasResumableVideoTask, isGenerationCanceled, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { buildGenerationConfig, formatGenerationError, generationReferences, getGenerationCount, hasResumableAudioTask, hasResumableImageSlots, hasResumableVideoTask, isGenerationCanceled, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canvas-node-prompt-panel";
 import type { ReferenceVideo, ReferenceAudio } from "@workbench/types/media";
@@ -55,7 +55,7 @@ const NODE_STATUS_ERROR = "error" as const;
 
 function generationErrorMessage(error: unknown) {
     console.error("[canvas] node generation", error);
-    return error instanceof ModelExecutionError ? error.message : getPluginErrorMessage(error);
+    return formatGenerationError(error);
 }
 
 async function withCanvasAssetMirror(source: { input: Blob | string } | { external: UploadedFile }, kind: "video" | "audio", signal: AbortSignal): Promise<{ external: UploadedFile }> {
@@ -481,7 +481,11 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const current = session.getSnapshot().nodes.find((node) => node.id === binding.nodeId);
             if (!current || !isWebVideoTaskOwner(projectId, current, binding) || !sameWebVideoTask(current.metadata?.webVideoTask, binding) || generationRequestsRef.current.get(binding.nodeId) !== request) throw new PluginError("PLUGIN_INACTIVE", { cause: error });
             const failed = isVideoTaskFailed(error);
-            const errorDetails = generationErrorMessage(failed ? new ModelExecutionError("MODEL_TASK_FAILED") : error);
+            const errorDetails = generationErrorMessage(
+                failed && !(error instanceof Error && error.message.trim())
+                    ? new ModelExecutionError("MODEL_TASK_FAILED")
+                    : error,
+            );
             setGenerationNodes((nodes) => nodes.map((node) => node.id === binding.nodeId
                 ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails, webVideoTask: failed ? undefined : binding } } : node));
             throw error;

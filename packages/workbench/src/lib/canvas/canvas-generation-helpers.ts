@@ -1,6 +1,6 @@
 import { defaultConfig, resolveModelForCapability, type AiConfig } from "@workbench/stores/use-config-store";
 import { normalizeCiyuanGenerationConfig } from "@workbench/ciyuan/generation-config";
-import { PluginError } from "@infinite-canvas/shared/plugins";
+import { PluginError, getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
 import { canvasMediaReferences } from "@workbench/lib/canvas/canvas-node-factory";
@@ -156,6 +156,49 @@ export function isGenerationCanceled(error: unknown) {
     if (error instanceof ModelExecutionError && error.code === "MODEL_TASK_CANCELLED") return true;
     if (error instanceof PluginError && ["PLUGIN_PROJECT_CHANGED", "PLUGIN_SCOPE_CLOSED", "PLUGIN_INACTIVE"].includes(error.code)) return true;
     return error instanceof Error && (error.message === "请求已取消" || error.name === "AbortError" || error.name === "CanceledError");
+}
+
+/** 将常见纯英文上游报错转为直白中文提示；已有中文（含退费说明）原样保留。 */
+export function translateCommonUpstreamError(message: string): string {
+    const trimmed = message.trim();
+    if (!trimmed) return trimmed;
+    if (trimmed === "Failed to fetch" || trimmed === "Load failed" || trimmed.startsWith("NetworkError")) {
+        return "网络连接中断，请检查网络或稍后重试";
+    }
+    if (/[\u4e00-\u9fff]/.test(trimmed)) return trimmed;
+    if (/invalid_image_file|Invalid input image file/i.test(trimmed)) {
+        return "参考图格式或尺寸超出模型限制，请更换或缩小图片后重试";
+    }
+    if (/content_policy_violation|moderation_blocked|rejected as a result of our safety system|\bsafety\b/i.test(trimmed)) {
+        return "内容未通过安全审核，请调整提示词或参考图后重试";
+    }
+    if (/context_length_exceeded|maximum context length/i.test(trimmed)) {
+        return "输入内容过长，请精简提示词后重试";
+    }
+    if (/rate_limit_exceeded|Too Many Requests/i.test(trimmed)) {
+        return "当前请求过于频繁，请稍后重试";
+    }
+    if (/insufficient_quota|\bquota\b/i.test(trimmed)) {
+        return "账户额度不足，请充值后重试";
+    }
+    return trimmed;
+}
+
+/** 保留模型调用或接口返回的真实错误说明，拆包命令包装层并翻译常见英文上游报错。 */
+export function formatGenerationError(error: unknown, depth = 0): string {
+    if (depth > 3) return getPluginErrorMessage(error);
+    if (error instanceof ModelExecutionError) return translateCommonUpstreamError(error.message);
+    if (error instanceof PluginError) {
+        if (error.code === "PLUGIN_OPERATION_FAILED" && error.cause !== undefined && error.cause !== error) {
+            return formatGenerationError(error.cause, depth + 1);
+        }
+        return getPluginErrorMessage(error);
+    }
+    if (error instanceof Error) {
+        const message = translateCommonUpstreamError(error.message);
+        if (message) return message;
+    }
+    return getPluginErrorMessage(error);
 }
 
 export function sourceNodeReferenceImages(node: CanvasNodeData | null, binding?: ScopeBinding) {

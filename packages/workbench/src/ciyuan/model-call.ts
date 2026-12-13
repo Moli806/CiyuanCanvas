@@ -4,7 +4,7 @@ import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import type { AudioModelRequest, ImageModelRequest, ModelExecutionConfig, TextAgentProtocol, TextModelRequest, VideoModelRequest, VideoTaskQuery } from "@infinite-canvas/shared/model-execution";
 import { inferMediaRatio, inferMediaScale, inferVideoRatio } from "@workbench/lib/media-size";
 import { readMediaBlob, mediaBlobMetadata } from "@workbench/services/file-storage";
-import { blobToDataUrl, imageToDataUrl, readImageBlob } from "@workbench/services/image-storage";
+import { blobToDataUrl, readImageBlob } from "@workbench/services/image-storage";
 import { observeModels } from "@workbench/services/api/models/observe";
 import type { ImageTaskHandle, ModelAdapter, ModelRequestOptions, TaskProgressPhase, TaskProgressUpdate, VideoGenerationTaskState, VideoTaskSubmission } from "@workbench/services/api/models/types";
 import { clampMusicDuration, normalizeCiyuanAudioFormat, normalizeCiyuanSampleRate, sanitizeCiyuanVoice } from "./audio-spec";
@@ -36,6 +36,14 @@ const IMAGE_OUTPUT_FORMAT = "png";
 const VIDEO_REFERENCE_MAX_EDGE = 2048;
 const VIDEO_REFERENCE_JPEG_QUALITY = 0.85;
 const VIDEO_REFERENCE_PASSTHROUGH_BYTES = 1.5 * 1024 * 1024;
+const IMAGE_REFERENCE_MAX_EDGE = 2048;
+const IMAGE_REFERENCE_PASSTHROUGH_BYTES = 4 * 1024 * 1024;
+const IMAGE_REFERENCE_HARD_MAX_BYTES = 8 * 1024 * 1024;
+const IMAGE_REFERENCE_JPEG_QUALITY = 0.9;
+const UPSCALE_REFERENCE_MAX_EDGE = 4096;
+const UPSCALE_REFERENCE_PASSTHROUGH_BYTES = 12 * 1024 * 1024;
+const UPSCALE_REFERENCE_HARD_MAX_BYTES = 16 * 1024 * 1024;
+const UPSCALE_REFERENCE_JPEG_QUALITY = 0.92;
 const ALLOWED_UPLOAD_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mov", "mp3", "wav", "m4a", "ogg"]);
 const UPLOAD_MIME_EXTENSIONS: Record<string, string> = {
     "image/png": "png",
@@ -565,7 +573,8 @@ async function generateMediaTaskImages(request: ImageModelRequest, signal?: Abor
         throw new Error(`${model} 至少需要上传 ${minImages} 张图片`);
     }
     const promptText = isImagePromptOptional(model, spec) ? "" : request.prompt;
-    const refs = await Promise.all(request.images.map((image) => imageToDataUrl(image, { signal })));
+    const isUpscale = model.trim() === "图片超清";
+    const refs = await Promise.all(request.images.map((image) => imageToCompressedDataUrl(image, { signal, upscale: isUpscale })));
     const sizeInput = request.options.size || request.options.ratio || "1:1";
     const selectedRatio = inferMediaRatio(request.options.ratio || sizeInput, "1:1");
     const scale = request.options.resolution ? request.options.resolution.trim().toLowerCase() : inferMediaScale(sizeInput);
@@ -604,9 +613,11 @@ async function generateOpenAIImages(request: ImageModelRequest, options?: ModelR
         formData.set("prompt", request.prompt);
         for (const [key, value] of Object.entries(params)) formData.set(key, String(value));
         const files = await Promise.all(request.images.map(async (image, idx) => {
-            const blob = await readImageBlob(image.storageKey, image.url, { signal });
-            const ext = cleanUploadMime(blob.type).split("/")[1] || "png";
-            return new File([blob], `ref-${idx + 1}.${ext === "jpeg" ? "jpg" : ext}`, { type: blob.type || "image/png" });
+            const original = await readImageBlob(image.storageKey, image.url, { signal });
+            const { blob } = await shrinkImageReferenceBlob(original, { signal });
+            const mime = cleanUploadMime(blob.type) || "image/png";
+            const ext = UPLOAD_MIME_EXTENSIONS[mime] || mime.split("/")[1] || "png";
+            return new File([blob], `ref-${idx + 1}.${ext === "jpeg" ? "jpg" : ext}`, { type: mime });
         }));
         const field = files.length > 1 ? "image[]" : "image";
         for (const file of files) formData.append(field, file);
@@ -716,41 +727,165 @@ function hasTransparentPixel(pixels: Uint8ClampedArray) {
     return false;
 }
 
-/** 超过 1.5MB 时把视频参考图缩到最长边 2048px，跳过 GIF/WebP 动图，有透明通道用 PNG，否则 JPEG q85。 */
-async function shrinkVideoReferenceBlob(original: Blob, signal?: AbortSignal): Promise<{ blob: Blob; name: string }> {
+type ShrinkReferenceImageOptions = {
+    maxEdge: number;
+    passthroughBytes: number;
+    hardMaxBytes?: number;
+    jpegQuality: number;
+    skipWebp?: boolean;
+    checkDimensionsWhenSmall?: boolean;
+};
+
+/** 通用参考图压缩缩放：超出体积或最长边阈值时等比缩放，有透明通道保留 PNG 否则 JPEG。 */
+export async function shrinkReferenceImageBlob(
+    original: Blob,
+    options: ShrinkReferenceImageOptions,
+    signal?: AbortSignal,
+): Promise<{ blob: Blob; name: string }> {
     signal?.throwIfAborted();
     const mime = cleanUploadMime(original.type);
     const fallbackFileName = resolveUploadFileName(undefined, mime, "ref.png");
-    if (original.size <= VIDEO_REFERENCE_PASSTHROUGH_BYTES || mime === "image/gif" || mime === "image/webp" || typeof createImageBitmap !== "function") {
+    if (
+        mime === "image/gif"
+        || (options.skipWebp && mime === "image/webp")
+        || typeof createImageBitmap !== "function"
+        || typeof document === "undefined"
+    ) {
+        return { blob: original, name: fallbackFileName };
+    }
+    if (!options.checkDimensionsWhenSmall && original.size <= options.passthroughBytes) {
         return { blob: original, name: fallbackFileName };
     }
     let bitmap: ImageBitmap | null = null;
     try {
         bitmap = await createImageBitmap(original);
         signal?.throwIfAborted();
-        const scale = Math.min(1, VIDEO_REFERENCE_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
-        const width = Math.max(1, Math.round(bitmap.width * scale));
-        const height = Math.max(1, Math.round(bitmap.height * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const context = canvas.getContext("2d");
-        if (!context) return { blob: original, name: fallbackFileName };
-        context.drawImage(bitmap, 0, 0, width, height);
-        bitmap.close();
-        bitmap = null;
-        const transparent = hasTransparentPixel(context.getImageData(0, 0, width, height).data);
-        const type = transparent ? "image/png" : "image/jpeg";
-        const encoded = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, VIDEO_REFERENCE_JPEG_QUALITY));
-        signal?.throwIfAborted();
-        if (!encoded || encoded.size >= original.size) return { blob: original, name: fallbackFileName };
-        return { blob: encoded, name: replaceFileExtension(fallbackFileName, transparent ? "png" : "jpg") };
+        const longestEdge = Math.max(bitmap.width, bitmap.height);
+        const needsResize = longestEdge > options.maxEdge;
+        const needsCompress = original.size > options.passthroughBytes;
+        if (!needsResize && !needsCompress) {
+            return { blob: original, name: fallbackFileName };
+        }
+        const encode = async (targetEdge: number, forceJpeg: boolean): Promise<{ blob: Blob | null; ext: "png" | "jpg" }> => {
+            if (!bitmap) return { blob: null, ext: "png" };
+            const scale = Math.min(1, targetEdge / longestEdge);
+            const width = Math.max(1, Math.round(bitmap.width * scale));
+            const height = Math.max(1, Math.round(bitmap.height * scale));
+            const canvas = document.createElement("canvas");
+            canvas.width = width;
+            canvas.height = height;
+            const context = canvas.getContext("2d");
+            if (!context) return { blob: null, ext: "png" };
+            if (forceJpeg) {
+                context.fillStyle = "#ffffff";
+                context.fillRect(0, 0, width, height);
+            }
+            context.drawImage(bitmap, 0, 0, width, height);
+            const transparent = !forceJpeg && hasTransparentPixel(context.getImageData(0, 0, width, height).data);
+            const outType = transparent ? "image/png" : "image/jpeg";
+            const outQuality = forceJpeg ? Math.min(options.jpegQuality, 0.85) : options.jpegQuality;
+            const encoded = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, outType, outQuality));
+            signal?.throwIfAborted();
+            return { blob: encoded, ext: transparent ? "png" : "jpg" };
+        };
+
+        let result = await encode(options.maxEdge, false);
+        if (options.hardMaxBytes && result.blob && result.blob.size > options.hardMaxBytes) {
+            const fallbackEdge = Math.min(1536, Math.round(options.maxEdge * 0.75));
+            const smaller = await encode(fallbackEdge, false);
+            if (smaller.blob && smaller.blob.size < result.blob.size) {
+                result = smaller;
+            }
+            if (result.blob && result.blob.size > options.hardMaxBytes) {
+                const jpegFallback = await encode(fallbackEdge, true);
+                if (jpegFallback.blob && jpegFallback.blob.size < result.blob.size) {
+                    result = jpegFallback;
+                }
+            }
+        }
+
+        const encoded = result.blob;
+        if (!encoded) return { blob: original, name: fallbackFileName };
+        if (!needsResize && encoded.size >= original.size && (!options.hardMaxBytes || original.size <= options.hardMaxBytes)) {
+            return { blob: original, name: fallbackFileName };
+        }
+        return { blob: encoded, name: replaceFileExtension(fallbackFileName, result.ext) };
     } catch (error) {
         if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
         return { blob: original, name: fallbackFileName };
     } finally {
         bitmap?.close();
     }
+}
+
+/** 超过 1.5MB 时把视频参考图缩到最长边 2048px，跳过 GIF/WebP 动图，有透明通道用 PNG，否则 JPEG q85。 */
+async function shrinkVideoReferenceBlob(original: Blob, signal?: AbortSignal): Promise<{ blob: Blob; name: string }> {
+    return shrinkReferenceImageBlob(original, {
+        maxEdge: VIDEO_REFERENCE_MAX_EDGE,
+        passthroughBytes: VIDEO_REFERENCE_PASSTHROUGH_BYTES,
+        jpegQuality: VIDEO_REFERENCE_JPEG_QUALITY,
+        skipWebp: true,
+        checkDimensionsWhenSmall: false,
+    }, signal);
+}
+
+/** 对生图/多模态参考图按阈值等比压缩缩放；图片超清放宽至 4096px / 12MB 以尽量保留原图。 */
+export async function shrinkImageReferenceBlob(
+    original: Blob,
+    options?: { signal?: AbortSignal; upscale?: boolean },
+): Promise<{ blob: Blob; name: string }> {
+    const upscale = Boolean(options?.upscale);
+    return shrinkReferenceImageBlob(original, {
+        maxEdge: upscale ? UPSCALE_REFERENCE_MAX_EDGE : IMAGE_REFERENCE_MAX_EDGE,
+        passthroughBytes: upscale ? UPSCALE_REFERENCE_PASSTHROUGH_BYTES : IMAGE_REFERENCE_PASSTHROUGH_BYTES,
+        hardMaxBytes: upscale ? UPSCALE_REFERENCE_HARD_MAX_BYTES : IMAGE_REFERENCE_HARD_MAX_BYTES,
+        jpegQuality: upscale ? UPSCALE_REFERENCE_JPEG_QUALITY : IMAGE_REFERENCE_JPEG_QUALITY,
+        skipWebp: false,
+        checkDimensionsWhenSmall: true,
+    }, options?.signal);
+}
+
+function decodeDataUrlBlob(dataUrl: string): Blob | null {
+    const match = dataUrl.match(/^data:([^;,]*)(;base64)?,(.*)$/is);
+    if (!match) return null;
+    const mime = cleanUploadMime(match[1]) || "image/png";
+    const isBase64 = Boolean(match[2]);
+    const payload = match[3] || "";
+    try {
+        if (isBase64) {
+            const binary = atob(payload);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+            return new Blob([bytes], { type: mime });
+        }
+        return new Blob([decodeURIComponent(payload)], { type: mime });
+    } catch {
+        return null;
+    }
+}
+
+async function imageToCompressedDataUrl(
+    image: { url?: string; dataUrl?: string; storageKey?: string },
+    options?: { signal?: AbortSignal; upscale?: boolean },
+): Promise<string> {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+    const rawUrl = image.dataUrl || image.url;
+    let original: Blob;
+    if (!image.storageKey && rawUrl?.startsWith("data:")) {
+        const decoded = decodeDataUrlBlob(rawUrl);
+        if (!decoded) return rawUrl;
+        original = decoded;
+    } else {
+        original = await readImageBlob(image.storageKey, rawUrl, { signal });
+    }
+    const { blob } = await shrinkImageReferenceBlob(original, options);
+    if (blob === original && !image.storageKey && rawUrl?.startsWith("data:")) {
+        return rawUrl;
+    }
+    const dataUrl = await blobToDataUrl(blob);
+    signal?.throwIfAborted();
+    return dataUrl;
 }
 
 async function uploadVideoRefImage(media: ModelMediaInput, signal?: AbortSignal) {
@@ -837,7 +972,7 @@ export function createCiyuanModels(): ModelAdapter {
                 if (typeof message.content === "string") return message;
                 const parts = await Promise.all(message.content.map(async (part) => {
                     if (part.type !== "image_url") return part;
-                    const dataUrl = await imageToDataUrl(part.image_url, { signal });
+                    const dataUrl = await imageToCompressedDataUrl(part.image_url, { signal });
                     return { type: "image_url" as const, image_url: { url: dataUrl } };
                 }));
                 return { ...message, content: parts };

@@ -26,7 +26,7 @@ import { canvasApply, nodeGenerate, nodeStop } from "@infinite-canvas/plugin-sdk
 import { executeCommand } from "@workbench/lib/plugins/commands";
 import { canvasBinding } from "@workbench/lib/plugins/runtime";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
-import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
+import { formatGenerationError } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resource-references";
 import { applyNodeConfigPatch } from "@workbench/lib/canvas/canvas-node-factory";
 import { isNodeGenerationStopped } from "@workbench/lib/canvas/confirm-node-stop";
@@ -79,7 +79,7 @@ export function CanvasNodePromptPanel({ ctx, session, mode, onImageSettingsOpenC
     const hasReferenceVideo = mode === "video" && normalizeVideoModeValue(config.videoMode) !== "frames" && connectedVideoCount > 0;
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
-    const report = (error: unknown) => { if (!ctx.scope.signal.aborted) void toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); };
+    const report = (error: unknown) => { if (!ctx.scope.signal.aborted) void toast.error(formatGenerationError(error), workbenchMessageOptions.error); };
     const runProjectCommand = <I, O>(command: Command<I, O>, input: I) => {
         if (session) {
             return executeCommand(command, input, {

@@ -40,19 +40,32 @@ export function getCiyuanSessionUserId() {
     return sessionUserId;
 }
 
+function unwrapJsonMessage(text: string): string {
+    const trimmed = text.trim();
+    if (trimmed.startsWith("{")) {
+        try {
+            const nested = readApiMessage(JSON.parse(trimmed));
+            if (nested) return nested;
+        } catch {
+            // 非 JSON 字符串原样返回。
+        }
+    }
+    return trimmed;
+}
+
 export function readApiMessage(payload: unknown): string {
     if (!payload) return "";
-    if (typeof payload === "string") return payload;
+    if (typeof payload === "string") return unwrapJsonMessage(payload);
     if (typeof payload !== "object") return "";
     const record = payload as { msg?: unknown; message?: unknown; error?: unknown; detail?: unknown };
-    if (typeof record.msg === "string" && record.msg) return record.msg;
-    if (typeof record.message === "string" && record.message) return record.message;
-    if (typeof record.error === "string" && record.error) return record.error;
+    if (typeof record.msg === "string" && record.msg) return unwrapJsonMessage(record.msg);
+    if (typeof record.message === "string" && record.message) return unwrapJsonMessage(record.message);
+    if (typeof record.error === "string" && record.error) return unwrapJsonMessage(record.error);
     if (record.error && typeof record.error === "object") {
         const message = (record.error as { message?: unknown }).message;
-        if (typeof message === "string" && message) return message;
+        if (typeof message === "string" && message) return unwrapJsonMessage(message);
     }
-    if (typeof record.detail === "string" && record.detail) return record.detail;
+    if (typeof record.detail === "string" && record.detail) return unwrapJsonMessage(record.detail);
     return "";
 }
 

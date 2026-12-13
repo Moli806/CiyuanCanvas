@@ -7,7 +7,7 @@ import { CanvasSegments } from "./canvas-segments";
 import { ImagePlus, LoaderCircle } from "lucide-react";
 
 import type { ImageUpscaleAlgorithm, ImageUpscaleParams } from "@infinite-canvas/plugin-sdk";
-import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
+import { formatGenerationError } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { MAX_UPSCALE_LONG_EDGE, resolveUpscaleSize } from "@workbench/lib/canvas/canvas-image-data";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
 import type { ImageNodeEditorProps } from "@workbench/components/canvas/use-image-node-edits";
@@ -48,7 +48,7 @@ export function CanvasNodeUpscaleDialog({ nodeId, scope, dataUrl, image, loading
     const confirm = async () => {
         setSubmitting(true);
         try { await hostActions.nodeUpscaleImage({ nodeId, params }, scope.signal); onClose(); }
-        catch (error) { if (!scope.signal.aborted) toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); }
+        catch (error) { if (!scope.signal.aborted) toast.error(formatGenerationError(error), workbenchMessageOptions.error); }
         finally { if (!scope.signal.aborted) setSubmitting(false); }
     };
 

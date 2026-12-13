@@ -16,6 +16,7 @@ import { storage } from "@workbench/services/storage/runtime";
 import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
 import { registerMediaAsset } from "@workbench/stores/use-asset-store";
 import { boolConfig, channelWrites, getModelConfigIssue, modelOptionName, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { translateCommonUpstreamError } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { clampVideoSeconds } from "@workbench/lib/media-size";
 import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@workbench/ciyuan/video-settings-panel";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -51,8 +52,10 @@ const IMAGE_REPLAY_MISSING_GRACE_MS = 90_000;
 const IMAGE_REPLAY_POLL_INTERVAL_MS = 10_000;
 
 function readExecutionError(error: unknown, fallback: string) {
-    if (error instanceof ModelExecutionError) return error.message;
-    if (error instanceof Error && error.message && error.name !== "AbortError") return error.message;
+    if (error instanceof ModelExecutionError) return translateCommonUpstreamError(error.message);
+    if (error instanceof Error && error.message && error.name !== "AbortError") {
+        return translateCommonUpstreamError(error.message) || fallback;
+    }
     return fallback;
 }
 
