@@ -13,6 +13,7 @@ import {
     getCiyuanModel,
     getImageMaxReferences,
     getImageMinReferences,
+    getImageOutputsPerRequest,
     getModel3DMaxImages,
     getModel3DMinImages,
     isImagePromptOptional,
@@ -38,7 +39,7 @@ import { CiyuanVideoSettingsPanel, normalizeVideoResolutionValue, videoModeLabel
 import { ImageThumbnail } from "@workbench/components/image-thumbnail";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { formatDuration } from "@workbench/lib/image-utils";
-import { clampVideoSeconds, imageSizePresets } from "@workbench/lib/media-size";
+import { clampVideoSeconds, imageSizePresets, inferMediaScale } from "@workbench/lib/media-size";
 import type { CreateMode } from "@workbench/services/create/logs";
 import { modelOptionName, selectableModelsByCapability, type AiConfig } from "@workbench/stores/use-config-store";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
@@ -208,6 +209,12 @@ export function CreateComposer({
                 : Number(clampVideoSeconds(config.videoSeconds || "6", videoSpec?.min_seconds, maxVideoSeconds)) || undefined;
 
     const imageCount = Math.max(1, Math.min(10, imageSpec?.max_count ?? 10, Number(config.count) || 1));
+    const imageOutputsPerRequest = type === "image" ? getImageOutputsPerRequest(activeModelName, imageSpec) : 1;
+    const activeImageScale = useMemo(() => {
+        if (type !== "image") return undefined;
+        const scale = inferMediaScale(config.size || "");
+        return scale && scale !== "auto" ? scale : undefined;
+    }, [type, config.size]);
     const imagePricingParams = useMemo(() => {
         if (type !== "image") return undefined;
         const rawSize = (config.size || "").trim();
@@ -226,12 +233,12 @@ export function CreateComposer({
     const audioCharTier = isAudioType ? resolveAudioCharTier(prompt) : undefined;
 
     const pricingContext: ModelPickerPricingContext | undefined = useMemo(() => {
-        if (type === "image") return { showTriggerPrice: false, showDropdownPrice: true, params: imagePricingParams };
+        if (type === "image") return { showTriggerPrice: false, showDropdownPrice: true, resolution: activeImageScale, params: imagePricingParams };
         if (type === "video") return { showTriggerPrice: false, showDropdownPrice: true, hasReferenceVideo, resolution: activeResolution };
         if (isAudioType) return { showTriggerPrice: false, showDropdownPrice: true, charTier: audioCharTier };
         if (isModel3DType) return { showTriggerPrice: false, showDropdownPrice: true, quality: model3dQuality, texture: model3dTexture };
         return undefined;
-    }, [type, isAudioType, isModel3DType, imagePricingParams, hasReferenceVideo, activeResolution, audioCharTier, model3dQuality, model3dTexture]);
+    }, [type, isAudioType, isModel3DType, activeImageScale, imagePricingParams, hasReferenceVideo, activeResolution, audioCharTier, model3dQuality, model3dTexture]);
 
     const activeModelPrice = useMemo(() => {
         if ((type !== "image" && type !== "video" && !isAudioType && !isModel3DType) || !activeModelName) return null;
@@ -239,7 +246,7 @@ export function CreateComposer({
             capability: isAudioType ? "audio" : isModel3DType ? "model3d" : type,
             count: type === "image" ? imageCount : undefined,
             hasReferenceVideo: type === "video" ? hasReferenceVideo : undefined,
-            resolution: type === "video" ? activeResolution : undefined,
+            resolution: type === "image" ? activeImageScale : type === "video" ? activeResolution : undefined,
             seconds: type === "video" ? billedSeconds : undefined,
             charTier: isAudioType ? audioCharTier : undefined,
             quality: isModel3DType ? model3dQuality : undefined,
@@ -250,7 +257,7 @@ export function CreateComposer({
             params: type === "image" ? imagePricingParams : undefined,
             spec: ciyuanModel,
         });
-    }, [type, isAudioType, isModel3DType, activeModelName, pricingMap, imageCount, hasReferenceVideo, activeResolution, billedSeconds, audioCharTier, model3dQuality, model3dTexture, userGroup, groupRatios, autoGroups, imagePricingParams, ciyuanModel]);
+    }, [type, isAudioType, isModel3DType, activeModelName, pricingMap, imageCount, hasReferenceVideo, activeImageScale, activeResolution, billedSeconds, audioCharTier, model3dQuality, model3dTexture, userGroup, groupRatios, autoGroups, imagePricingParams, ciyuanModel]);
 
     const pickerFilter = useMemo(() => {
         if (type === "music") return (name: string) => getCiyuanAudioMode(name) === "music";
@@ -349,7 +356,7 @@ export function CreateComposer({
         type === "agent"
             ? ""
             : type === "image"
-              ? `${imageSizeLabel(config.size).replace(/^(\d+)k/i, "$1K")} · ${imageCount} 张`
+              ? `${imageSizeLabel(config.size).replace(/^(\d+)k/i, "$1K")} · ${imageOutputsPerRequest > 1 ? `${imageCount} 组(${imageCount * imageOutputsPerRequest}张)` : `${imageCount} 张`}`
               : type === "video"
                 ? videoSpec?.spec_required
                     ? "待补充规格"
@@ -579,7 +586,9 @@ export function CreateComposer({
                         </span>
                         <span className="tabular-nums opacity-90">
                             {type === "image"
-                                ? `${formatModelUnitPrice(activeModelPrice, CIYUAN_PRICE_UNIT_LABELS)} × ${imageCount}张`
+                                ? imageOutputsPerRequest > 1
+                                    ? `${activeModelPrice.resolution ? `${activeModelPrice.resolution} · ` : ""}每次固定出 ${imageOutputsPerRequest} 张 · ${formatRmb(activeModelPrice.unitPrice)}/组 × ${imageCount}组（共 ${imageCount * imageOutputsPerRequest} 张）`
+                                    : `${activeModelPrice.resolution ? `${activeModelPrice.resolution} · ` : ""}${formatModelUnitPrice(activeModelPrice, CIYUAN_PRICE_UNIT_LABELS)} × ${imageCount}张`
                                 : isModel3DType
                                   ? `${model3DQualityLabel(model3dQuality)} · ${model3DTextureLabel(model3dTexture)} · 按次计费`
                                   : isAudioType

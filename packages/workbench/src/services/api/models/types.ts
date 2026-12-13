@@ -7,7 +7,8 @@ export type TaskProgressUpdate = {
     progress?: number;
     phase?: TaskProgressPhase;
 };
-export type ModelRequestOptions = { signal?: AbortSignal; taskId?: string; requestId?: string; target?: ModelTaskTarget; beforeSubmit?: () => Promise<void>; onTaskSubmission?: (receipt: Promise<ModelTask>) => void; onTerminal?: () => void; onUpstream?: (entry: ModelCallUpstream) => void; onProgress?: (update: TaskProgressUpdate) => void };
+export type ImageTaskHandle = { kind: "media-task"; taskId: string } | { kind: "image-request"; requestId: string };
+export type ModelRequestOptions = { signal?: AbortSignal; taskId?: string; requestId?: string; target?: ModelTaskTarget; beforeSubmit?: () => Promise<void>; onTaskSubmission?: (receipt: Promise<ModelTask>) => void; onTaskCreated?: (handle: ImageTaskHandle) => void; onAudioTaskCreated?: (taskId: string) => void; onTerminal?: () => void; onUpstream?: (entry: ModelCallUpstream) => void; onProgress?: (update: TaskProgressUpdate) => void };
 type ModelTaskWaitOptions = {
     signal?: AbortSignal;
     onText?: (text: string, snapshot: ModelTask) => void;

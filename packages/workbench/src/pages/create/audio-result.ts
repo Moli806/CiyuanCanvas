@@ -13,6 +13,6 @@ export async function prepareAudioResult(id: string, result: Blob | string): Pro
 
 export function saveAudioChange(id: string, generationId: string, durationMs: number, change: { status: "failed"; error: string } | { status: "success"; audio: StoredOutputAudio }) {
     return updateGenerationRecord<AudioLog>("audio", id, generationId, (row) => change.status === "failed"
-        ? { ...row, status: "failed", error: change.error, durationMs }
-        : { ...row, status: "success", audio: change.audio, durationMs });
+        ? { ...row, status: "failed", error: change.error, durationMs, taskId: undefined }
+        : { ...row, status: "success", audio: change.audio, durationMs, taskId: undefined });
 }

@@ -19,7 +19,7 @@ export type ImageLog = {
     id: string;
     generationId: string;
     sessionId?: string;
-    slots: { id: string; error?: string; requestId?: string }[];
+    slots: { id: string; error?: string; requestId?: string; taskId?: string }[];
     requestIds?: string[];
     createdAt: number;
     title: string;
@@ -79,6 +79,7 @@ export type AudioLog = {
     durationMs: number;
     size: string;
     status: "pending" | "success" | "failed" | "interrupted";
+    taskId?: string;
     audio?: StoredOutputAudio;
     error?: string;
 };
@@ -99,6 +100,7 @@ export type Model3DLog = {
     durationMs: number;
     size: string;
     status: "pending" | "success" | "failed" | "interrupted";
+    taskId?: string;
     model3d?: StoredOutputModel3D;
     error?: string;
 };

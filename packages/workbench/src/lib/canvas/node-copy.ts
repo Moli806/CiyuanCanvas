@@ -6,8 +6,8 @@ export function cloneNodeForCopy(node: ReadonlyCanvasNode): CanvasNodeData {
     const original = node as CanvasNodeData;
     const metadata = original.metadata;
     if (!metadata) return original;
-    const hasTask = "tasks" in metadata || "webVideoSubmissionId" in metadata || "webVideoTask" in metadata;
-    const loadingImages = metadata.images?.some((image) => image.status === "loading");
+    const hasTask = "tasks" in metadata || "webVideoSubmissionId" in metadata || "webVideoTask" in metadata || "pendingAudioTaskId" in metadata;
+    const loadingImages = metadata.images?.some((image) => image.status === "loading" || Boolean(image.pendingTaskId) || Boolean(image.pendingRequestId));
     const loadingTexts = metadata.texts?.some((text) => text.status === "loading");
     if (!hasTask && metadata.status !== "loading" && !loadingImages && !loadingTexts) return original;
 
@@ -15,11 +15,16 @@ export function cloneNodeForCopy(node: ReadonlyCanvasNode): CanvasNodeData {
     delete next.tasks;
     delete next.webVideoSubmissionId;
     delete next.webVideoTask;
+    delete next.pendingAudioTaskId;
     if (loadingImages) next.images = metadata.images!.map((image) => {
-        if (image.status !== "loading") return image;
+        if (image.status !== "loading" && !image.pendingTaskId && !image.pendingRequestId) return image;
         const slot = { ...image };
-        slot.status = slot.storageKey || slot.content ? "success" : "idle";
-        delete slot.errorDetails;
+        if (slot.status === "loading") {
+            slot.status = slot.storageKey || slot.content ? "success" : "idle";
+            delete slot.errorDetails;
+        }
+        delete slot.pendingTaskId;
+        delete slot.pendingRequestId;
         return slot;
     });
     if (loadingTexts) next.texts = metadata.texts!.map((text) => {

@@ -1,7 +1,7 @@
 import { useMemo } from "react";
-import { imageSizePresets } from "@workbench/lib/media-size";
+import { imageSizePresets, inferMediaScale } from "@workbench/lib/media-size";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
-import { getCiyuanModel, usesSourceVideoDuration } from "./catalog";
+import { getCiyuanModel, getImageOutputsPerRequest, usesSourceVideoDuration } from "./catalog";
 import { CIYUAN_PRICE_UNIT_LABELS } from "./model-picker";
 import { formatModelUnitPrice, formatMultiplier, formatRmb, resolveModelPrice } from "./pricing";
 import { useCiyuanStore } from "./store";
@@ -42,7 +42,14 @@ export function CiyuanPriceEstimate({
     const modelName = (model || "").trim();
     const ciyuanModel = modelName ? getCiyuanModel(modelName) : undefined;
     const videoSpec = capability === "video" ? ciyuanModel?.video : undefined;
-    const activeResolution = capability === "video" ? normalizeVideoResolutionValue(resolution || "") || videoSpec?.default_resolution || "" : undefined;
+    const imageSpec = capability === "image" ? ciyuanModel?.image : undefined;
+    const imageOutputsPerRequest = capability === "image" ? getImageOutputsPerRequest(modelName, imageSpec) : 1;
+    const activeImageScale = useMemo(() => {
+        if (capability !== "image") return undefined;
+        const scale = inferMediaScale(size || "");
+        return scale && scale !== "auto" ? scale : undefined;
+    }, [capability, size]);
+    const activeResolution = capability === "video" ? normalizeVideoResolutionValue(resolution || "") || videoSpec?.default_resolution || "" : activeImageScale;
     const billedSeconds =
         capability !== "video"
             ? undefined
@@ -102,7 +109,9 @@ export function CiyuanPriceEstimate({
             </span>
             <span className="tabular-nums opacity-90">
                 {capability === "image"
-                    ? `${formatModelUnitPrice(activeModelPrice, CIYUAN_PRICE_UNIT_LABELS)} × ${count}张`
+                    ? imageOutputsPerRequest > 1
+                        ? `${activeModelPrice.resolution ? `${activeModelPrice.resolution} · ` : ""}每次固定出 ${imageOutputsPerRequest} 张 · ${formatRmb(activeModelPrice.unitPrice)}/组 × ${count}组（共 ${count * imageOutputsPerRequest} 张）`
+                        : `${activeModelPrice.resolution ? `${activeModelPrice.resolution} · ` : ""}${formatModelUnitPrice(activeModelPrice, CIYUAN_PRICE_UNIT_LABELS)} × ${count}张`
                     : activeModelPrice.unit === "second"
                       ? billedSeconds
                           ? activeModelPrice.hasBaseFee || (activeModelPrice.totalPrice !== undefined && Math.abs(activeModelPrice.unitPrice * billedSeconds - activeModelPrice.totalPrice) > 1e-4)

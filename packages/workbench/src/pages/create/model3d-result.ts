@@ -29,7 +29,7 @@ export function saveModel3DChange(
 ) {
     return updateGenerationRecord<Model3DLog>("model3d", id, generationId, (row) =>
         change.status === "failed"
-            ? { ...row, status: "failed", error: change.error, durationMs }
-            : { ...row, status: "success", model3d: change.model3d, durationMs },
+            ? { ...row, status: "failed", error: change.error, durationMs, taskId: undefined }
+            : { ...row, status: "success", model3d: change.model3d, durationMs, taskId: undefined },
     );
 }

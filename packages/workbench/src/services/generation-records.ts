@@ -59,7 +59,7 @@ type RecordStatus = {
     task?: { id: string; channelFingerprint?: string };
     tasks?: Array<{ taskId: string }>;
     requestIds?: string[];
-    slots?: Array<{ id: string; requestId?: string }>;
+    slots?: Array<{ id: string; requestId?: string; taskId?: string }>;
     successCount?: number;
     failCount?: number;
 };
@@ -87,8 +87,8 @@ export async function readGenerationRecords<T extends RecordStatus>(kind: Record
     const records: T[] = [];
     try {
         await collection.iterate<T, void>((record) => {
-            const hasReplay = Boolean(record.requestIds?.length || record.slots?.some((slot) => Boolean(slot.requestId)));
-            records.push(record.status === "pending" && (kind === "audio" || kind === "model3d" || !record.tasks?.length && !record.taskId && !record.task && !hasReplay) && !submittingRecords.has(record.id) ? { ...record, status: "interrupted" } : record);
+            const hasReplay = Boolean(record.requestIds?.length || record.slots?.some((slot) => Boolean(slot.requestId || slot.taskId)));
+            records.push(record.status === "pending" && !record.tasks?.length && !record.taskId && !record.task && !hasReplay && !submittingRecords.has(record.id) ? { ...record, status: "interrupted" } : record);
         });
     } finally { signal?.throwIfAborted(); }
     return records.sort((a, b) => b.createdAt - a.createdAt);

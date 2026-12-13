@@ -6,7 +6,7 @@ import { generationLevelLabels } from "@workbench/constant/labels";
 import { type CanvasTheme } from "@workbench/lib/canvas-theme";
 import { computeMediaSize, imageSizePresets, inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, parseAspectRatio, readMediaDimensions } from "@workbench/lib/media-size";
 import { modelOptionName, type AiConfig } from "@workbench/stores/use-config-store";
-import { getCiyuanModel } from "./catalog";
+import { getCiyuanModel, getImageOutputsPerRequest } from "./catalog";
 
 const qualityOptions = [
     { value: "auto", label: "自动" },
@@ -58,6 +58,7 @@ export function CiyuanImageSettingsPanel({
     const rawCount = Math.max(1, Math.floor(Math.abs(Number(config.count)) || 1));
     const effectiveMaxCount = spec?.max_count !== undefined ? Math.max(1, Math.min(maxCount, spec.max_count)) : maxCount;
     const showCount = spec?.max_count !== 0;
+    const outputsPerRequest = getImageOutputsPerRequest(modelName, spec);
 
     const quality = config.quality || "auto";
     const count = Math.min(effectiveMaxCount, rawCount);
@@ -190,11 +191,13 @@ export function CiyuanImageSettingsPanel({
             ) : null}
             {showCount && !fixedRatio ? (
                 <div className="space-y-2.5">
-                    <SettingTitle color={theme.node.muted}>生成张数</SettingTitle>
+                    <SettingTitle color={theme.node.muted}>
+                        {outputsPerRequest > 1 ? `生成组数（每次固定出 ${outputsPerRequest} 张）` : "生成张数"}
+                    </SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5 @min-[22rem]:grid-cols-6">
                         {Array.from({ length: Math.min(quickCount, effectiveMaxCount) }, (_, index) => index + 1).map((value) => (
                             <OptionPill key={value} selected={count === value} theme={theme} onClick={() => onConfigChange("count", String(value))}>
-                                {value} 张
+                                {outputsPerRequest > 1 ? `${value} 组(${value * outputsPerRequest}张)` : `${value} 张`}
                             </OptionPill>
                         ))}
                         {effectiveMaxCount > quickCount || effectiveMaxCount > 1 ? (

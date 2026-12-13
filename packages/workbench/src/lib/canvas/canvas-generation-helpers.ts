@@ -77,6 +77,16 @@ export function hasResumableVideoTask(projectId: string, node: ReadonlyCanvasNod
     return !localMode && !!task && !task.paused && isWebVideoTaskOwner(projectId, node, task);
 }
 
+export function hasResumableImageSlots(node: ReadonlyCanvasNode) {
+    return node.type === CanvasNodeType.Image && Boolean(
+        node.metadata?.images?.some((image) => image.status === "loading" && (image.pendingTaskId || image.pendingRequestId)),
+    );
+}
+
+export function hasResumableAudioTask(node: ReadonlyCanvasNode) {
+    return node.type === CanvasNodeType.Audio && node.metadata?.status === "loading" && Boolean(node.metadata?.pendingAudioTaskId);
+}
+
 export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
     if (!node.metadata?.webVideoSubmissionId) return node;
     const metadata = { ...node.metadata };
@@ -107,9 +117,28 @@ export function resetInterruptedGeneration(nodes: CanvasNodeData[], projectId: s
             activeNodes.add(node.id);
             activeNodes.add(task.sourceId);
         }
+        if (!localMode && (hasResumableImageSlots(node) || hasResumableAudioTask(node))) {
+            activeNodes.add(node.id);
+        }
     }
     return current.map<CanvasNodeData>((node) => {
-        if (node.metadata?.status !== "loading" || activeNodes.has(node.id)) return node;
+        if (node.metadata?.status !== "loading") return node;
+        if (activeNodes.has(node.id)) {
+            if (node.type === CanvasNodeType.Image && node.metadata.images?.some((image) => image.status === "loading" && !image.pendingTaskId && !image.pendingRequestId)) {
+                return {
+                    ...node,
+                    metadata: {
+                        ...node.metadata,
+                        images: node.metadata.images.map((image) =>
+                            image.status === "loading" && !image.pendingTaskId && !image.pendingRequestId
+                                ? { ...image, status: "error" as const, errorDetails: "页面刷新后生成已中断，请重新生成。" }
+                                : image,
+                        ),
+                    },
+                };
+            }
+            return node;
+        }
         const hasResult = (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && hasNodeMedia(node);
         return {
             ...node, metadata: {

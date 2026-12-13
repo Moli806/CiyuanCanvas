@@ -6,9 +6,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 import { modelCapabilityLabels } from "@workbench/constant/labels";
-import { imageSizePresets } from "@workbench/lib/media-size";
+import { imageSizePresets, inferMediaScale } from "@workbench/lib/media-size";
 import { modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig } from "@workbench/stores/use-config-store";
-import { getCiyuanModel } from "./catalog";
+import { getCiyuanModel, getImageOutputsPerRequest } from "./catalog";
 import { ModelBrandIcon } from "./model-brand-icon";
 import { formatModelUnitPrice, formatMultiplier, resolveModelPrice, type ModelPriceUnit, type ResolvedModelPrice } from "./pricing";
 import { useCiyuanStore } from "./store";
@@ -108,8 +108,8 @@ export function compareModelNames(left: string, right: string) {
     return a.rest.localeCompare(b.rest, undefined, { numeric: true, sensitivity: "base" });
 }
 
-function ModelPriceBadge({ price }: { price: ResolvedModelPrice }) {
-    const text = formatModelUnitPrice(price, CIYUAN_PRICE_UNIT_LABELS);
+function ModelPriceBadge({ price, unitLabels = CIYUAN_PRICE_UNIT_LABELS }: { price: ResolvedModelPrice; unitLabels?: Record<ModelPriceUnit, string> }) {
+    const text = formatModelUnitPrice(price, unitLabels);
     const multiplier = formatMultiplier(price.videoInputMultiplier);
     if (price.videoInputSurcharge) {
         return (
@@ -135,7 +135,6 @@ export function CiyuanModelPicker({
     className,
     fullWidth = false,
     placeholder,
-    onMissingConfig,
     pricingContext,
 }: CiyuanModelPickerProps) {
     const pickerId = useId();
@@ -157,6 +156,7 @@ export function CiyuanModelPicker({
     const pricingLoading = useCiyuanStore((state) => state.pricingLoading);
     const userGroup = useCiyuanStore((state) => state.user?.group);
     const refreshPricing = useCiyuanStore((state) => state.refreshPricing);
+    const refreshCiyuan = useCiyuanStore((state) => state.refresh);
 
     const iconByModel = useMemo(() => {
         const map = new Map<string, string>();
@@ -215,10 +215,13 @@ export function CiyuanModelPicker({
         const modelName = modelOptionName(modelValue);
         const entry = pricing[modelName];
         if (!entry) return null;
+        const imageScale = capability === "image" ? inferMediaScale(config.size || "") : "";
         return resolveModelPrice(entry, {
             capability,
             hasReferenceVideo: pricingContext?.hasReferenceVideo,
-            resolution: allowResolutionRange ? undefined : pricingContext?.resolution,
+            resolution: allowResolutionRange
+                ? undefined
+                : (pricingContext?.resolution ?? (imageScale && imageScale !== "auto" ? imageScale : undefined)),
             charTier: pricingContext?.charTier,
             quality: pricingContext?.quality,
             texture: pricingContext?.texture,
@@ -229,6 +232,12 @@ export function CiyuanModelPicker({
             spec: getCiyuanModel(modelName),
             allowResolutionRange,
         });
+    };
+
+    const imageUnitLabels = (modelName: string) => {
+        if (capability !== "image") return CIYUAN_PRICE_UNIT_LABELS;
+        const outputs = getImageOutputsPerRequest(modelName, getCiyuanModel(modelName)?.image);
+        return outputs > 1 ? { ...CIYUAN_PRICE_UNIT_LABELS, image: `组(${outputs}张)` } : CIYUAN_PRICE_UNIT_LABELS;
     };
 
     const triggerPrice = showTriggerPrice && selected ? resolveOptionPrice(selected, false) : null;
@@ -260,7 +269,7 @@ export function CiyuanModelPicker({
         <Popover
             open={open}
             onOpenChange={(nextOpen) => {
-                if (nextOpen && !options.length && config.channelMode === "local") onMissingConfig?.();
+                if (nextOpen && !options.length) void refreshCiyuan(true);
                 if (nextOpen) {
                     void refreshPricing();
                     window.dispatchEvent(new CustomEvent("model-picker-open", { detail: pickerId }));
@@ -295,7 +304,7 @@ export function CiyuanModelPicker({
                     <span className="min-w-0 flex-1 truncate text-left">
                         {selected ? selectedName : current ? "请先选择模型" : pickerPlaceholder}
                     </span>
-                    {triggerPrice ? <ModelPriceBadge price={triggerPrice} /> : null}
+                    {triggerPrice ? <ModelPriceBadge price={triggerPrice} unitLabels={selectedName ? imageUnitLabels(selectedName) : CIYUAN_PRICE_UNIT_LABELS} /> : null}
                     <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
                 </button>
             </PopoverTrigger>
@@ -367,7 +376,7 @@ export function CiyuanModelPicker({
                                     ) : null}
                                 </span>
                                 {itemPrice ? (
-                                    <ModelPriceBadge price={itemPrice} />
+                                    <ModelPriceBadge price={itemPrice} unitLabels={imageUnitLabels(modelName)} />
                                 ) : showDropdownPrice && pricingLoading && !pricingLoadedAt ? (
                                     <span className="shrink-0 text-xs text-muted-foreground">…</span>
                                 ) : null}

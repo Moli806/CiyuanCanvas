@@ -29,6 +29,7 @@ export type CiyuanImageSpec = {
     resolutions?: string[];
     ratios?: string[];
     max_count?: number;
+    outputs_per_request?: number;
     min_images?: number;
     max_images?: number;
     prompt_optional?: boolean;
@@ -48,6 +49,13 @@ export function getImageMinReferences(modelName: string, spec?: CiyuanImageSpec)
 export function getImageMaxReferences(modelName: string, spec?: CiyuanImageSpec): number | undefined {
     if (typeof spec?.max_images === "number") return spec.max_images;
     return modelName.trim() === "图片超清" ? 1 : undefined;
+}
+
+export function getImageOutputsPerRequest(modelName: string, spec?: CiyuanImageSpec): number {
+    if (typeof spec?.outputs_per_request === "number" && Number.isFinite(spec.outputs_per_request) && spec.outputs_per_request > 1) {
+        return Math.floor(spec.outputs_per_request);
+    }
+    return /^midjourney-v8/i.test(modelName.trim()) ? 4 : 1;
 }
 
 export type CiyuanAudioSpec = {

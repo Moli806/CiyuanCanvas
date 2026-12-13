@@ -4,6 +4,7 @@ import { Settings2 } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 
 import { CiyuanImageSettingsPanel, imageQualityLabel, imageSizeLabel } from "@workbench/ciyuan/image-settings-panel";
+import { getCiyuanModel, getImageOutputsPerRequest } from "@workbench/ciyuan/catalog";
 import { CiyuanPriceEstimate } from "@workbench/ciyuan/price-estimate";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
@@ -30,6 +31,8 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
     const quality = config.quality || "auto";
     const count = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
+    const activeModelName = modelOptionName(config.model);
+    const outputsPerRequest = getImageOutputsPerRequest(activeModelName, getCiyuanModel(activeModelName)?.image);
     const updateOpen = (nextOpen: boolean) => {
         setOpen(nextOpen);
         onOpenChange?.(nextOpen);
@@ -66,7 +69,8 @@ export function CanvasImageSettingsPopover({ config, onConfigChange, onOpenChang
                 <Button type="button" size="sm" variant="ghost" aria-expanded={open} className={buttonClassName || "h-8 max-w-[180px] justify-start rounded-full px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} onClick={() => updateOpen(!open)}>
                     <Settings2 className="size-3.5" />
                     <span className="truncate">
-                        {imageQualityLabel(quality)} · {imageSizeLabel(activeSize)}{fixedRatio ? "" : ` · ${count} 张`}
+                        {imageQualityLabel(quality)} · {imageSizeLabel(activeSize)}
+                        {fixedRatio ? "" : outputsPerRequest > 1 ? ` · ${count} 组(${count * outputsPerRequest}张)` : ` · ${count} 张`}
                     </span>
                 </Button>
             </span>

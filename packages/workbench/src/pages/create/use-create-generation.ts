@@ -11,7 +11,7 @@ import { models } from "@workbench/services/api/models/runtime";
 import { requestAudioGeneration } from "@workbench/services/api/audio";
 import { requestEdit, requestGeneration } from "@workbench/services/api/image";
 import { createVideoGenerationTask, isLocalVideoPending, isVideoTaskFailed, videoChannelFingerprint, waitForLocalVideo, waitForVideoGenerationTask } from "@workbench/services/api/video";
-import type { TaskProgressUpdate, VideoGenerationResult, VideoGenerationTask } from "@workbench/services/api/models/types";
+import type { ImageTaskHandle, TaskProgressUpdate, VideoGenerationResult, VideoGenerationTask } from "@workbench/services/api/models/types";
 import { storage } from "@workbench/services/storage/runtime";
 import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
 import { registerMediaAsset } from "@workbench/stores/use-asset-store";
@@ -21,7 +21,7 @@ import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@workben
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
-import { requestCiyuanModel3DGeneration } from "@workbench/ciyuan/model-call";
+import { requestCiyuanModel3DGeneration, resumeCiyuanAudioTask, resumeCiyuanImageTask, resumeCiyuanModel3DTask } from "@workbench/ciyuan/model-call";
 import { buildAudioLog, buildImageLog, buildModel3DLog, buildVideoLog, serializeLog, type AudioLog, type CreateLog, type ImageLog, type Model3DLog, type VideoLog } from "@workbench/services/create/logs";
 import { prepareImageResult } from "./image-result";
 import { prepareVideoResult, saveVideoChange, type VideoChange, type VideoDelivery } from "./video-result";
@@ -45,7 +45,7 @@ export type LogOptions = {
     onLog?: (log: CreateLog) => void;
     overrides?: Partial<AiConfig>;
 };
-type ImageOutcome = { image: ImageLog["images"][number] } | { error: string };
+type ImageOutcome = { images: ImageLog["images"][number][] } | { error: string };
 const savingVideoResults = new Set<string>();
 const IMAGE_REPLAY_MISSING_GRACE_MS = 90_000;
 const IMAGE_REPLAY_POLL_INTERVAL_MS = 10_000;
@@ -75,12 +75,43 @@ function abortableWait(ms: number, signal: AbortSignal) {
 }
 
 function applyImageOutcome(log: ImageLog, slotId: string, outcome: ImageOutcome, durationMs: number): ImageLog {
-    const slots = log.slots.map((slot) => slot.id === slotId ? ("error" in outcome ? { ...slot, error: outcome.error } : { id: slot.id }) : slot);
-    const images = slots.flatMap((slot) => "image" in outcome && outcome.image.id === slot.id ? [outcome.image] : log.images.filter((image) => image.id === slot.id));
-    const successCount = images.length, failCount = slots.filter((slot) => slot.error).length;
+    const nextSlots: ImageLog["slots"] = [];
+    for (const slot of log.slots) {
+        if (slot.id !== slotId) {
+            nextSlots.push(slot);
+            continue;
+        }
+        if ("error" in outcome) {
+            nextSlots.push({ id: slot.id, error: outcome.error });
+        } else if (outcome.images.length <= 1) {
+            nextSlots.push({ id: slot.id });
+        } else {
+            for (const item of outcome.images) {
+                nextSlots.push({ id: item.id });
+            }
+        }
+    }
+    const replacementMap = new Map<string, ImageLog["images"][number]>();
+    if ("images" in outcome) {
+        for (const item of outcome.images) replacementMap.set(item.id, item);
+    }
+    const images = nextSlots.flatMap((slot) => {
+        const added = replacementMap.get(slot.id);
+        if (added) return [added];
+        const existing = log.images.find((image) => image.id === slot.id);
+        return existing ? [existing] : [];
+    });
+    const successCount = images.length;
+    const failCount = nextSlots.filter((slot) => slot.error).length;
     return {
-        ...log, slots, images, successCount, failCount, durationMs: Math.max(log.durationMs, durationMs),
-        status: successCount + failCount < slots.length ? "pending" : successCount ? "success" : "failed",
+        ...log,
+        slots: nextSlots,
+        images,
+        imageCount: Math.max(log.imageCount, nextSlots.length),
+        successCount,
+        failCount,
+        durationMs: Math.max(log.durationMs, durationMs),
+        status: successCount + failCount < nextSlots.length ? "pending" : successCount ? "success" : "failed",
     };
 }
 
@@ -134,6 +165,8 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
     const generating = useRef(false);
     const activeVideoLogs = useRef(new Set<string>());
     const activeImageLogs = useRef(new Set<string>());
+    const activeAudioLogs = useRef(new Set<string>());
+    const activeModel3DLogs = useRef(new Set<string>());
 
     const startSession = useCallback((sessionId: string) => setRunningSessions((value) => ({ ...value, [sessionId]: (value[sessionId] || 0) + 1 })), []);
     const finishSession = useCallback((sessionId: string) => setRunningSessions((value) => {
@@ -172,7 +205,19 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         else records.remove([log.id]);
     };
 
-    async function runImageLog(log: ImageLog, submit: ((slotId: string, requestId: string | undefined, signal: AbortSignal | undefined, onProgress?: (update: TaskProgressUpdate) => void) => Promise<string>) | undefined, onStarted?: () => void) {
+    async function runImageLog(
+        log: ImageLog,
+        submit:
+            | ((
+                  slotId: string,
+                  requestId: string | undefined,
+                  signal: AbortSignal | undefined,
+                  onProgress?: (update: TaskProgressUpdate) => void,
+                  onTaskCreated?: (handle: ImageTaskHandle) => void,
+              ) => Promise<string[]>)
+            | undefined,
+        onStarted?: () => void,
+    ) {
         const signal = pageSignal.current.signal;
         startSession(log.sessionId || "");
         records.upsert(log);
@@ -195,28 +240,49 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                 const started = performance.now();
                 const progressKey = `image:${log.id}:${slot.id}`;
                 const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
+                let boundTaskId = slot.taskId;
+                const onTaskCreated = (handle: ImageTaskHandle) => {
+                    if (handle.kind !== "media-task") return;
+                    boundTaskId = handle.taskId;
+                    records.update(log.id, (current) =>
+                        current.kind === "image"
+                            ? { ...current, slots: current.slots.map((item) => (item.id === slot.id ? { ...item, taskId: handle.taskId } : item)) }
+                            : current,
+                    );
+                    void updateGenerationRecord<ImageLog>("image", log.id, log.generationId, (row) => ({
+                        ...row,
+                        slots: row.slots.map((item) => (item.id === slot.id ? { ...item, taskId: handle.taskId } : item)),
+                    })).catch(() => undefined);
+                };
                 let outcome: ImageOutcome;
                 try {
-                    const observation = log.tasks || slot.requestId ? signal : undefined;
+                    const observation = submit ? signal : log.tasks ? signal : undefined;
                     observation?.throwIfAborted();
-                    let url = submit
-                        ? await submit(slot.id, slot.requestId, observation, onProgress)
-                        : modelAssetUrl(((await models.tasks!.wait(slot.id, { signal, target: { page: "image", recordId: log.id } })).result as ModelAsset[])[0]);
+                    let urls = submit
+                        ? await submit(slot.id, slot.requestId, observation, onProgress, onTaskCreated)
+                        : [modelAssetUrl(((await models.tasks!.wait(slot.id, { signal, target: { page: "image", recordId: log.id } })).result as ModelAsset[])[0])];
                     if (slot.requestId && submit) {
-                        const assets = await resolveAttemptAssets(slot.requestId, 1);
-                        if (assets[0]) url = assets[0];
+                        const assets = await resolveAttemptAssets(slot.requestId, Math.max(1, urls.length));
+                        if (assets.length) urls = assets;
                         await finishImageAttempt(slot.requestId);
                     }
-                    outcome = { image: await prepareImageResult(slot.id, url, started, observation) };
+                    const prepared = await Promise.all(
+                        urls.map((itemUrl, idx) => prepareImageResult(idx === 0 ? slot.id : `${slot.id}-${idx + 1}`, itemUrl, started, observation)),
+                    );
+                    outcome = { images: prepared };
                 } catch (error) {
-                    if ((log.tasks || slot.requestId) && signal.aborted) return;
-                    if (slot.requestId) await finishImageAttempt(slot.requestId);
-                    const text = readExecutionError(error, "图片生成未完成，请检查生成设置后重试。");
-                    if (log.tasks && error instanceof ModelExecutionError && error.code === "MODEL_UNAVAILABLE") {
-                        records.update(log.id, (current) => current.kind === "image" ? applyImageOutcome(current, slot.id, { error: text }, current.durationMs) : current);
-                        return;
+                    if (signal.aborted && (log.tasks || slot.requestId || boundTaskId)) return;
+                    if (signal.aborted) {
+                        outcome = { error: "生成尚未发送到服务器，请重新生成。" };
+                    } else {
+                        if (slot.requestId) await finishImageAttempt(slot.requestId);
+                        const text = readExecutionError(error, "图片生成未完成，请检查生成设置后重试。");
+                        if (log.tasks && error instanceof ModelExecutionError && error.code === "MODEL_UNAVAILABLE") {
+                            records.update(log.id, (current) => current.kind === "image" ? applyImageOutcome(current, slot.id, { error: text }, current.durationMs) : current);
+                            return;
+                        }
+                        outcome = { error: text };
                     }
-                    outcome = { error: text };
                 } finally {
                     useTaskProgressStore.getState().clearProgress(progressKey);
                 }
@@ -227,11 +293,24 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                         return;
                     }
                     await syncLog(log);
-                    if ("image" in outcome) await registerMediaAsset({
-                        kind: "image", storageKey: outcome.image.storageKey, url: outcome.image.dataUrl,
-                        width: outcome.image.width, height: outcome.image.height, bytes: outcome.image.bytes, mimeType: outcome.image.mimeType,
-                        title: log.title || "生成图片", source: "创作", metadata: { source: "create-page", prompt: log.prompt, recordId: log.id },
-                    }).catch((error) => console.error("[assets] register generated image", error));
+                    if ("images" in outcome) {
+                        await Promise.all(
+                            outcome.images.map((image) =>
+                                registerMediaAsset({
+                                    kind: "image",
+                                    storageKey: image.storageKey,
+                                    url: image.dataUrl,
+                                    width: image.width,
+                                    height: image.height,
+                                    bytes: image.bytes,
+                                    mimeType: image.mimeType,
+                                    title: log.title || "生成图片",
+                                    source: "创作",
+                                    metadata: { source: "create-page", prompt: log.prompt, recordId: log.id },
+                                }).catch((error) => console.error("[assets] register generated image", error)),
+                            ),
+                        );
+                    }
                 } catch (error) {
                     console.error("[create] save image result", error);
                     records.update(log.id, (current) => current.kind === "image" ? applyImageOutcome(current, slot.id, { error: "生成结果尚未保存，请重新生成。" }, durationMs) : current);
@@ -249,99 +328,126 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         }
     }
 
+    async function saveRecoveredImageOutcome(log: ImageLog, slotId: string, outcome: ImageOutcome) {
+        const durationMs = Math.max(0, Date.now() - log.createdAt);
+        const updated = await updateGenerationRecord<ImageLog>("image", log.id, log.generationId, (row) =>
+            applyImageOutcome(row, slotId, outcome, durationMs),
+        );
+        if (!updated) return;
+        await syncLog(log);
+        if ("images" in outcome) {
+            await Promise.all(
+                outcome.images.map((image) =>
+                    registerMediaAsset({
+                        kind: "image",
+                        storageKey: image.storageKey,
+                        url: image.dataUrl,
+                        width: image.width,
+                        height: image.height,
+                        bytes: image.bytes,
+                        mimeType: image.mimeType,
+                        title: log.title || "生成图片",
+                        source: "创作",
+                        metadata: { source: "create-page", prompt: log.prompt, recordId: log.id },
+                    }).catch((error) => console.error("[assets] register recovered image", error)),
+                ),
+            );
+        }
+    }
+
     async function settlePendingImageLog(log: ImageLog) {
         const signal = pageSignal.current.signal;
         if (signal.aborted || activeImageLogs.current.has(log.id)) return;
         const pendingSlots = log.slots.map((slot, index) => ({
             slot,
             requestId: slot.requestId || log.requestIds?.[index],
+            taskId: slot.taskId,
         })).filter((entry) => !entry.slot.error && !log.images.some((image) => image.id === entry.slot.id));
-        if (!pendingSlots.length || pendingSlots.every((entry) => !entry.requestId)) return;
+        if (!pendingSlots.length || pendingSlots.every((entry) => !entry.requestId && !entry.taskId)) return;
 
         activeImageLogs.current.add(log.id);
         startSession(log.sessionId || "");
         try {
             const replayTimeoutMs = (useCiyuanStore.getState().imageReplayTimeoutSeconds || 1800) * 1000;
             const hardDeadline = Math.max(Date.now() + 5 * 60_000, log.createdAt + replayTimeoutMs + 2 * 60_000);
-            for (;;) {
-                if (signal.aborted) return;
-                const current = await readImageLog(log.id).catch(() => null);
-                if (!current || current.status !== "pending") return;
-
-                const rows = await Promise.all(
-                    pendingSlots.map(async (entry) => ({
-                        entry,
-                        row: entry.requestId ? await fetchCanvasImageResult(entry.requestId).catch(() => null) : null,
-                    })),
-                );
-                if (signal.aborted) return;
-
-                const missingPastGrace = Date.now() - log.createdAt > IMAGE_REPLAY_MISSING_GRACE_MS;
-                const stillWaiting = rows.some(({ entry, row }) => Boolean(entry.requestId) && (!row ? !missingPastGrace : row.status === "running"));
-                if (!stillWaiting) {
-                    const outcomes = await Promise.all(rows.map(async ({ entry, row }) => {
-                        if (row?.status === "completed" && row.assets[0]?.url) {
-                            const url = new URL(row.assets[0].url, window.location.origin).toString();
-                            try {
-                                const image = await prepareImageResult(entry.slot.id, url, log.createdAt, signal);
-                                return { slotId: entry.slot.id, outcome: { image } as ImageOutcome };
-                            } catch (error) {
-                                if (signal.aborted) throw error;
-                                return { slotId: entry.slot.id, outcome: { error: readExecutionError(error, "恢复生成结果失败") } as ImageOutcome };
-                            }
+            await Promise.allSettled(
+                pendingSlots.map(async (entry) => {
+                    if (entry.taskId) {
+                        const progressKey = `image:${log.id}:${entry.slot.id}`;
+                        const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
+                        let outcome: ImageOutcome;
+                        try {
+                            const urls = await resumeCiyuanImageTask(entry.taskId, { signal, onProgress });
+                            const prepared = await Promise.all(
+                                urls.map((itemUrl, idx) =>
+                                    prepareImageResult(idx === 0 ? entry.slot.id : `${entry.slot.id}-${idx + 1}`, itemUrl, log.createdAt, signal),
+                                ),
+                            );
+                            outcome = { images: prepared };
+                        } catch (error) {
+                            if (signal.aborted) return;
+                            outcome = { error: readExecutionError(error, "恢复图片生成结果失败") };
+                        } finally {
+                            useTaskProgressStore.getState().clearProgress(progressKey);
                         }
-                        const message = row?.status === "failed"
-                            ? row.error || "图片生成未完成。"
-                            : !row
-                                ? "未在服务器找到对应生成记录，请求可能未成功发出。"
-                                : "图片生成未完成。";
-                        return { slotId: entry.slot.id, outcome: { error: message } as ImageOutcome };
-                    }));
-                    if (signal.aborted) return;
+                        if (!signal.aborted) await saveRecoveredImageOutcome(log, entry.slot.id, outcome);
+                        return;
+                    }
+                    if (!entry.requestId) return;
+                    for (;;) {
+                        if (signal.aborted) return;
+                        const current = await readImageLog(log.id).catch(() => null);
+                        if (!current || current.status !== "pending") return;
 
-                    const durationMs = Math.max(0, Date.now() - log.createdAt);
-                    const updated = await updateGenerationRecord<ImageLog>("image", log.id, log.generationId, (row) =>
-                        outcomes.reduce((acc, item) => applyImageOutcome(acc, item.slotId, item.outcome, durationMs), row),
-                    );
-                    if (updated) {
-                        await syncLog(log);
-                        for (const item of outcomes) {
-                            if ("image" in item.outcome) {
-                                await registerMediaAsset({
-                                    kind: "image",
-                                    storageKey: item.outcome.image.storageKey,
-                                    url: item.outcome.image.dataUrl,
-                                    width: item.outcome.image.width,
-                                    height: item.outcome.image.height,
-                                    bytes: item.outcome.image.bytes,
-                                    mimeType: item.outcome.image.mimeType,
-                                    title: log.title || "生成图片",
-                                    source: "创作",
-                                    metadata: { source: "create-page", prompt: log.prompt, recordId: log.id },
-                                }).catch((error) => console.error("[assets] register recovered image", error));
+                        const row = await fetchCanvasImageResult(entry.requestId).catch(() => null);
+                        if (signal.aborted) return;
+
+                        const missingPastGrace = Date.now() - log.createdAt > IMAGE_REPLAY_MISSING_GRACE_MS;
+                        const stillWaiting = !row ? !missingPastGrace : row.status === "running";
+                        if (!stillWaiting) {
+                            let outcome: ImageOutcome;
+                            if (row?.status === "completed" && row.assets.length) {
+                                try {
+                                    const prepared = await Promise.all(
+                                        row.assets.map((asset, idx) =>
+                                            prepareImageResult(
+                                                idx === 0 ? entry.slot.id : `${entry.slot.id}-${idx + 1}`,
+                                                new URL(asset.url, window.location.origin).toString(),
+                                                log.createdAt,
+                                                signal,
+                                            ),
+                                        ),
+                                    );
+                                    outcome = { images: prepared };
+                                } catch (error) {
+                                    if (signal.aborted) return;
+                                    outcome = { error: readExecutionError(error, "恢复生成结果失败") };
+                                }
+                            } else {
+                                const message = row?.status === "failed"
+                                    ? row.error || "图片生成未完成。"
+                                    : !row
+                                      ? "未在服务器找到对应生成记录，请求可能未成功发出。"
+                                      : "图片生成未完成。";
+                                outcome = { error: message };
                             }
+                            if (!signal.aborted) {
+                                await saveRecoveredImageOutcome(log, entry.slot.id, outcome);
+                                await finishImageAttempt(entry.requestId);
+                            }
+                            return;
                         }
-                    }
-                    for (const entry of pendingSlots) {
-                        if (entry.requestId) await finishImageAttempt(entry.requestId);
-                    }
-                    return;
-                }
 
-                if (Date.now() > hardDeadline) {
-                    const durationMs = Math.max(0, Date.now() - log.createdAt);
-                    await updateGenerationRecord<ImageLog>("image", log.id, log.generationId, (row) =>
-                        pendingSlots.reduce((acc, entry) => applyImageOutcome(acc, entry.slot.id, { error: "页面已重新打开，等待生成结果超时。" }, durationMs), row),
-                    );
-                    await syncLog(log);
-                    for (const entry of pendingSlots) {
-                        if (entry.requestId) await finishImageAttempt(entry.requestId);
-                    }
-                    return;
-                }
+                        if (Date.now() > hardDeadline) {
+                            await saveRecoveredImageOutcome(log, entry.slot.id, { error: "页面已重新打开，等待生成结果超时。" });
+                            await finishImageAttempt(entry.requestId);
+                            return;
+                        }
 
-                await abortableWait(IMAGE_REPLAY_POLL_INTERVAL_MS, signal);
-            }
+                        await abortableWait(IMAGE_REPLAY_POLL_INTERVAL_MS, signal);
+                    }
+                }),
+            );
         } catch (error) {
             if (!signal.aborted) console.error("[create] resume image log", error);
         } finally {
@@ -371,18 +477,19 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         const log = buildImageLog(options.prompt, model, { ...activeConfig, count: String(count) }, options.references, options.sessionId, count, requestIds);
         options.onLog?.(log);
         if (models.tasks) log.tasks = log.slots.map((slot) => ({ taskId: slot.id }));
-        await runImageLog(log, async (slotId, requestId, signal, onProgress) => {
+        await runImageLog(log, async (slotId, requestId, signal, onProgress, onTaskCreated) => {
             const requestOptions = {
                 ...(log.tasks ? { taskId: slotId, target: { page: "image" as const, recordId: log.id } } : {}),
                 ...(requestId ? { requestId } : {}),
                 ...(signal ? { signal } : {}),
                 ...(onProgress ? { onProgress } : {}),
+                ...(onTaskCreated ? { onTaskCreated } : {}),
             };
             const requestConfig = { ...activeConfig, model, count: "1" };
             const images = log.references.length
                 ? await requestEdit(requestConfig, options.prompt, log.references, requestOptions)
                 : await requestGeneration(requestConfig, options.prompt, requestOptions);
-            return images[0].dataUrl;
+            return images.map((item) => item.dataUrl).filter(Boolean);
         }, options.onStarted);
     }
 
@@ -565,11 +672,16 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         const signal = pageSignal.current.signal;
         const progressKey = `audio:${log.id}`;
         const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
+        const onAudioTaskCreated = (taskId: string) => {
+            log.taskId = taskId;
+            records.update(log.id, (current) => (current.kind === "audio" ? { ...current, taskId } : current));
+            void updateGenerationRecord<AudioLog>("audio", log.id, log.generationId, (row) => ({ ...row, taskId })).catch(() => undefined);
+        };
         try {
             await storage.audioRecords.setItem(log.id, serializeLog(log));
             notifyCreateSessionsChanged();
             options.onStarted?.();
-            const result = await requestAudioGeneration({ ...activeConfig, model }, options.prompt, { signal, onProgress });
+            const result = await requestAudioGeneration({ ...activeConfig, model }, options.prompt, { signal, onProgress, onAudioTaskCreated });
             const audio = await prepareAudioResult(log.generationId, result);
             await saveAudioChange(log.id, log.generationId, Date.now() - log.createdAt, { status: "success", audio });
             await syncLog(log);
@@ -597,6 +709,41 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         }
     }
 
+    async function resumePendingAudioLog(log: AudioLog) {
+        const signal = pageSignal.current.signal;
+        if (signal.aborted || !log.taskId || activeAudioLogs.current.has(log.id)) return;
+        activeAudioLogs.current.add(log.id);
+        startSession(log.sessionId || "");
+        const progressKey = `audio:${log.id}`;
+        const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
+        try {
+            const result = await resumeCiyuanAudioTask(log.taskId, { signal, onProgress });
+            const audio = await prepareAudioResult(log.generationId, result);
+            await saveAudioChange(log.id, log.generationId, Date.now() - log.createdAt, { status: "success", audio });
+            await syncLog(log);
+            await registerMediaAsset({
+                kind: "audio", storageKey: audio.storageKey, url: audio.url,
+                width: audio.width, height: audio.height, bytes: audio.bytes, mimeType: audio.mimeType,
+                title: log.title || "生成音频", source: "创作", metadata: { source: "create-page", prompt: log.prompt, recordId: log.id },
+            }).catch((error) => console.error("[assets] register recovered audio", error));
+            if (!signal.aborted) toast.success("音频已生成", workbenchMessageOptions.success);
+        } catch (error) {
+            if (signal.aborted) return;
+            const detail = readExecutionError(error, "音频生成未完成，请检查生成设置后重试。");
+            try {
+                await saveAudioChange(log.id, log.generationId, Date.now() - log.createdAt, { status: "failed", error: detail });
+                await syncLog(log);
+            } catch (saveError) {
+                console.error("[create] save recovered audio result", saveError);
+            }
+            toast.error(detail, workbenchMessageOptions.error);
+        } finally {
+            useTaskProgressStore.getState().clearProgress(progressKey);
+            activeAudioLogs.current.delete(log.id);
+            if (!signal.aborted) finishSession(log.sessionId || "");
+        }
+    }
+
     async function generateModel3D(options: LogOptions) {
         const activeConfig = { ...config, ...options.overrides };
         const model = activeConfig.model3dModel || activeConfig.model;
@@ -615,6 +762,11 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         const signal = pageSignal.current.signal;
         const progressKey = `model3d:${log.id}`;
         const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
+        const onTaskCreated = (taskId: string) => {
+            log.taskId = taskId;
+            records.update(log.id, (current) => (current.kind === "model3d" ? { ...current, taskId } : current));
+            void updateGenerationRecord<Model3DLog>("model3d", log.id, log.generationId, (row) => ({ ...row, taskId })).catch(() => undefined);
+        };
         try {
             await storage.model3dRecords?.setItem(log.id, serializeLog(log));
             notifyCreateSessionsChanged();
@@ -628,6 +780,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                 views: options.views,
                 signal,
                 onProgress,
+                onTaskCreated,
             });
             const model3d = await prepareModel3DResult(log.generationId, result);
             await saveModel3DChange(log.id, log.generationId, Date.now() - log.createdAt, { status: "success", model3d });
@@ -651,6 +804,36 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         }
     }
 
+    async function resumePendingModel3DLog(log: Model3DLog) {
+        const signal = pageSignal.current.signal;
+        if (signal.aborted || !log.taskId || activeModel3DLogs.current.has(log.id)) return;
+        activeModel3DLogs.current.add(log.id);
+        startSession(log.sessionId || "");
+        const progressKey = `model3d:${log.id}`;
+        const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
+        try {
+            const result = await resumeCiyuanModel3DTask(log.taskId, { signal, onProgress });
+            const model3d = await prepareModel3DResult(log.generationId, result);
+            await saveModel3DChange(log.id, log.generationId, Date.now() - log.createdAt, { status: "success", model3d });
+            await syncLog(log);
+            if (!signal.aborted) toast.success("3D 模型已生成", workbenchMessageOptions.success);
+        } catch (error) {
+            if (signal.aborted) return;
+            const detail = readExecutionError(error, "3D 模型生成未完成，请检查生成设置后重试。");
+            try {
+                await saveModel3DChange(log.id, log.generationId, Date.now() - log.createdAt, { status: "failed", error: detail });
+                await syncLog(log);
+            } catch (saveError) {
+                console.error("[create] save recovered model3d result", saveError);
+            }
+            toast.error(detail, workbenchMessageOptions.error);
+        } finally {
+            useTaskProgressStore.getState().clearProgress(progressKey);
+            activeModel3DLogs.current.delete(log.id);
+            if (!signal.aborted) finishSession(log.sessionId || "");
+        }
+    }
+
     function resume(log: CreateLog) {
         if (log.status !== "pending" || submittingRecords.has(log.id) || unconfirmed.current.has(log.id)) return;
         if (log.kind === "image") {
@@ -658,12 +841,19 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                 void runImageLog(log, undefined);
                 return;
             }
-            if (log.requestIds?.length || log.slots.some((slot) => Boolean(slot.requestId))) {
+            if (log.requestIds?.length || log.slots.some((slot) => Boolean(slot.requestId || slot.taskId))) {
                 void settlePendingImageLog(log);
             }
             return;
         }
-        if (log.kind === "audio" || log.kind === "model3d") return;
+        if (log.kind === "audio") {
+            if (log.taskId) void resumePendingAudioLog(log);
+            return;
+        }
+        if (log.kind === "model3d") {
+            if (log.taskId) void resumePendingModel3DLog(log);
+            return;
+        }
         if (!(log.taskId && models.tasks || log.task)) return;
         void pollVideoLog(log);
     }

@@ -88,6 +88,7 @@ type ExprUsage = {
     extraSeconds: boolean;
     requests: boolean;
     resolution: boolean;
+    imageSize: boolean;
     videoInput: boolean;
     imageCount: boolean;
     fixed: boolean;
@@ -180,7 +181,7 @@ function compileExpr(source: string): CompiledExpr | null {
         return null;
     }
     let cursor = 0;
-    const usage: ExprUsage = { seconds: false, extraSeconds: false, requests: false, resolution: false, videoInput: false, imageCount: false, fixed: false, tokens: false };
+    const usage: ExprUsage = { seconds: false, extraSeconds: false, requests: false, resolution: false, imageSize: false, videoInput: false, imageCount: false, fixed: false, tokens: false };
     const peek = () => tokens[cursor];
     const eat = () => tokens[cursor++];
 
@@ -321,6 +322,7 @@ function compileExpr(source: string): CompiledExpr | null {
                     if (key === "extra_seconds") usage.extraSeconds = true;
                     if (key === "requests") usage.requests = true;
                     if (key === "resolution") usage.resolution = true;
+                    if (key === "image_size") usage.imageSize = true;
                     if (key === "video_input") usage.videoInput = true;
                     if (key === "image_count") usage.imageCount = true;
                 }
@@ -694,11 +696,24 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
                 : "";
         const fallbackResolution = normalizePricingResolution(context.spec?.video?.default_resolution || availableResolutions[0] || "", availableResolutions);
         const activeResolution = validActive || fallbackResolution;
+
+        const schemaImageSizes = (schema?.image_size?.enum || []).map((item) => item.trim().toUpperCase()).filter(Boolean);
+        const specImageSizes = (context.spec?.image?.resolutions || [])
+            .map((item) => item.trim().toUpperCase())
+            .filter((item) => Boolean(item) && item !== "AUTO");
+        const candidateImageSizes = specImageSizes.length ? specImageSizes : schemaImageSizes;
+        const availableImageSizes = schemaImageSizes.length ? schemaImageSizes : specImageSizes;
         const normalizedHeaders = normalizeHeadersMap(context.headers);
         const requestParams = context.params ?? {};
+        const rawImageSize = (context.resolution || (typeof requestParams.image_size === "string" ? requestParams.image_size : "")).trim().toUpperCase();
+        const validImageSize =
+            rawImageSize && rawImageSize !== "AUTO" && (!candidateImageSizes.length || candidateImageSizes.includes(rawImageSize))
+                ? rawImageSize
+                : "";
+        const activeImageSize = validImageSize || candidateImageSizes[0] || availableImageSizes[0] || "";
         const evalNow = context.now ?? new Date();
 
-        const evaluateAt = (resolution: string, videoInput: boolean, seconds = 1, count = 1): number | null => {
+        const evaluateAt = (resolution: string, videoInput: boolean, seconds = 1, count = 1, imageSize = activeImageSize): number | null => {
             const raw = evalNumeric(compiled, {
                 usage: {
                     seconds,
@@ -707,6 +722,7 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
                     image_count: count,
                     requests: 1,
                     resolution: resolution || null,
+                    image_size: imageSize || null,
                     video_input: videoInput,
                     char_tier: context.charTier || "1-200",
                     quality: context.quality || context.spec?.model3d?.default_quality || "medium",
@@ -723,16 +739,21 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
             return raw === null ? null : roundPrice(raw * groupRatio);
         };
 
-        if (compiled.usage.resolution && context.allowResolutionRange && availableResolutions.length > 1) {
-            const prices = availableResolutions
-                .map((res) => evaluateAt(res, hasReferenceVideo))
-                .filter((price): price is number => price !== null);
-            if (!prices.length) return null;
-            const basePrices = availableResolutions
-                .map((res) => evaluateAt(res, false))
-                .filter((price): price is number => price !== null);
-            const minUnitPrice = Math.min(...prices);
-            const maxUnitPrice = Math.max(...prices);
+        const useVideoResolutionRange = compiled.usage.resolution && context.allowResolutionRange && availableResolutions.length > 1;
+        const useImageSizeRange = compiled.usage.imageSize && context.allowResolutionRange && candidateImageSizes.length > 1;
+        if (useVideoResolutionRange || useImageSizeRange) {
+            const prices = useVideoResolutionRange
+                ? availableResolutions.map((res) => evaluateAt(res, hasReferenceVideo))
+                : candidateImageSizes.map((imgSize) => evaluateAt(activeResolution, hasReferenceVideo, 1, 1, imgSize));
+            const validPrices = prices.filter((price): price is number => price !== null);
+            if (!validPrices.length) return null;
+            const basePrices = useVideoResolutionRange
+                ? availableResolutions
+                      .map((res) => evaluateAt(res, false))
+                      .filter((price): price is number => price !== null)
+                : validPrices;
+            const minUnitPrice = Math.min(...validPrices);
+            const maxUnitPrice = Math.max(...validPrices);
             const baseMin = basePrices.length ? Math.min(...basePrices) : minUnitPrice;
             const videoInputSurcharge = hasReferenceVideo && compiled.usage.videoInput && minUnitPrice > baseMin + 1e-9;
             const videoInputMultiplier = videoInputSurcharge && baseMin > 0 ? roundPrice(minUnitPrice / baseMin) : undefined;
@@ -782,7 +803,7 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
             videoInputSurcharge,
             videoInputMultiplier,
             totalPrice,
-            resolution: compiled.usage.resolution ? activeResolution || undefined : undefined,
+            resolution: compiled.usage.imageSize ? activeImageSize || undefined : compiled.usage.resolution ? activeResolution || undefined : undefined,
             ...(hasBaseFee ? { hasBaseFee: true } : {}),
         };
     }

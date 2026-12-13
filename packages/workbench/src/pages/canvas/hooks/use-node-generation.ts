@@ -25,8 +25,9 @@ import { requestAudioGeneration } from "@workbench/services/api/audio";
 import { createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
 import { CANVAS_VIDEO_MIRROR_MAX_BYTES, isCiyuanAssetUrl, mirrorToCanvasAssets } from "@workbench/ciyuan/asset-mirror";
 import { getCiyuanModel, getImageMinReferences, isImagePromptOptional } from "@workbench/ciyuan/catalog";
+import { resumeCiyuanAudioTask, resumeCiyuanImageRequest, resumeCiyuanImageTask } from "@workbench/ciyuan/model-call";
 import { useTaskProgressStore } from "@workbench/ciyuan/task-progress-store";
-import type { TaskProgressUpdate } from "@workbench/services/api/models/types";
+import type { ImageTaskHandle, TaskProgressUpdate } from "@workbench/services/api/models/types";
 import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
 import { readImageBlob } from "@workbench/services/image-storage";
 import { modelOptionName, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
@@ -34,7 +35,7 @@ import { useAssetStore } from "@workbench/stores/use-asset-store";
 import { getDataUrlByteSize } from "@workbench/lib/image-utils";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
-import { buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { buildGenerationConfig, generationReferences, getGenerationCount, hasResumableAudioTask, hasResumableImageSlots, hasResumableVideoTask, isGenerationCanceled, resetWebVideoSubmission, resolveMetadataReferences, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canvas-node-prompt-panel";
 import type { ReferenceVideo, ReferenceAudio } from "@workbench/types/media";
@@ -119,6 +120,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         session.updateDocument((document) => ({ ...document, nodes: typeof value === "function" ? value(document.nodes) : value }), { source: { kind: "system", id: "generation" }, history: false });
     }, [session]);
     const generationRequestsRef = useRef(new Map<string, CanvasGenerationRequest>());
+    const unmountedRef = useRef(false);
     const cancelTask = useCallback((signal: AbortSignal) => {
         for (const request of generationRequestsRef.current.values()) if (request.controller.signal === signal) request.controller.abort();
     }, []);
@@ -139,8 +141,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         return true;
     }, [session, task.canApply, task.applied]);
 
-    const applyImageResult = useCallback<ApplyCanvasImageResult>(async ({ nodeId, signal, taskId }, url, update, onAccepted) => {
-        if (taskId && !task.canApply(taskId, nodeId, signal)) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
+    const prepareCanvasImageAsset = useCallback(async (url: string, signal: AbortSignal) => {
         const image = await prepareImage(url, signal);
         signal.throwIfAborted();
         if (image.storageKey && (!image.url || !isCiyuanAssetUrl(image.url))) {
@@ -152,20 +153,48 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             }
         }
         signal.throwIfAborted();
-        const revision = session.getSnapshot().revision;
-        try {
-            const applied = applyResult(nodeId, "image", signal, (nodes) => update(nodes, image), taskId);
-            if (!applied && taskId) task.applied(taskId, signal);
-            return applied;
-        } finally {
-            // 结果已入图后，发布通知抛错也算受理。
-            if (session.getSnapshot().revision !== revision) onAccepted();
-        }
-    }, [applyResult, session, task.applied, task.canApply]);
+        return image;
+    }, []);
 
-    useEffect(() => () => {
-        generationRequestsRef.current.forEach(({ controller, release }) => { release(); controller.abort(); });
-        generationRequestsRef.current.clear();
+    const applyImageResults = useCallback(
+        async (
+            { nodeId, signal, taskId }: { nodeId: string; signal: AbortSignal; taskId?: string },
+            urls: string[],
+            update: (nodes: CanvasNodeData[], images: Awaited<ReturnType<typeof prepareImage>>[]) => CanvasNodeData[],
+            onAccepted: () => void,
+        ) => {
+            if (taskId && !task.canApply(taskId, nodeId, signal)) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
+            const images = await Promise.all(urls.map((itemUrl) => prepareCanvasImageAsset(itemUrl, signal)));
+            signal.throwIfAborted();
+            const revision = session.getSnapshot().revision;
+            try {
+                const applied = applyResult(nodeId, "image", signal, (nodes) => update(nodes, images), taskId);
+                if (!applied && taskId) task.applied(taskId, signal);
+                return applied;
+            } finally {
+                // 结果已入图后，发布通知抛错也算受理。
+                if (session.getSnapshot().revision !== revision) onAccepted();
+            }
+        },
+        [applyResult, prepareCanvasImageAsset, session, task.applied, task.canApply],
+    );
+
+    const applyImageResult = useCallback<ApplyCanvasImageResult>(
+        ({ nodeId, signal, taskId }, url, update, onAccepted) =>
+            applyImageResults({ nodeId, signal, taskId }, [url], (nodes, images) => update(nodes, images[0]), onAccepted),
+        [applyImageResults],
+    );
+
+    useEffect(() => {
+        unmountedRef.current = false;
+        return () => {
+            unmountedRef.current = true;
+            generationRequestsRef.current.forEach(({ controller, release }) => {
+                release();
+                controller.abort(new PluginError("PLUGIN_PROJECT_CHANGED"));
+            });
+            generationRequestsRef.current.clear();
+        };
     }, [projectId]);
     useEffect(() => session.subscribe(() => {
         const nodes = new Map(session.getSnapshot().nodes.map((node) => [node.id, node]));
@@ -197,6 +226,226 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         generationRequestsRef.current.delete(targetNodeId);
         return true;
     }, []);
+
+    const recoverInterruptedLoading = useCallback((nodeId: string, controller: AbortController, slotId?: string) => {
+        if (session.signal.aborted || unmountedRef.current || controller.signal.reason?.message === "task-stop") return;
+        if (generationRequestsRef.current.get(nodeId)?.controller !== controller) return;
+        const current = session.getSnapshot().nodes.find((item) => item.id === nodeId);
+        if (!current || current.metadata?.status !== NODE_STATUS_LOADING) return;
+        const interruptedMessage = "生成已中断，请重试";
+        setGenerationNodes((prev) =>
+            prev.map((item) => {
+                if (item.id !== nodeId || item.metadata?.status !== NODE_STATUS_LOADING) return item;
+                if (item.type === CanvasNodeType.Audio && item.metadata.pendingAudioTaskId) return item;
+                const images = item.metadata.images?.map((img) =>
+                    img.status === NODE_STATUS_LOADING && (!slotId || img.id === slotId) && !img.pendingTaskId && !img.pendingRequestId
+                        ? { ...img, status: NODE_STATUS_ERROR, errorDetails: interruptedMessage }
+                        : img,
+                );
+                const texts = item.metadata.texts?.map((t) =>
+                    t.status === NODE_STATUS_LOADING ? { ...t, status: NODE_STATUS_ERROR, errorDetails: interruptedMessage } : t,
+                );
+                const hasPending = Boolean(images?.some((img) => img.status === NODE_STATUS_LOADING && (img.pendingTaskId || img.pendingRequestId)));
+                const hasSuccess =
+                    Boolean(item.metadata.storageKey || item.metadata.content) ||
+                    Boolean(images?.some((img) => img.status === NODE_STATUS_SUCCESS)) ||
+                    Boolean(texts?.some((t) => t.status === NODE_STATUS_SUCCESS));
+                return {
+                    ...item,
+                    metadata: {
+                        ...item.metadata,
+                        ...(images ? { images } : {}),
+                        ...(texts ? { texts } : {}),
+                        status: hasPending ? NODE_STATUS_LOADING : hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
+                        errorDetails: hasPending || hasSuccess ? undefined : interruptedMessage,
+                    },
+                };
+            }),
+        );
+    }, [session, setGenerationNodes]);
+
+    const bindImageSlotTask = useCallback((nodeId: string, slotId: string, handle: ImageTaskHandle) => {
+        if (session.signal.aborted || unmountedRef.current) return;
+        setGenerationNodes((prev) => prev.map((node) => {
+            if (node.id !== nodeId || !node.metadata?.images?.some((image) => image.id === slotId)) return node;
+            return {
+                ...node,
+                metadata: {
+                    ...node.metadata,
+                    images: node.metadata.images.map((image) =>
+                        image.id === slotId
+                            ? {
+                                  ...image,
+                                  status: NODE_STATUS_LOADING,
+                                  errorDetails: undefined,
+                                  pendingTaskId: handle.kind === "media-task" ? handle.taskId : undefined,
+                                  pendingRequestId: handle.kind === "image-request" ? handle.requestId : undefined,
+                              }
+                            : image,
+                    ),
+                },
+            };
+        }));
+        void session.flush?.().catch(() => undefined);
+    }, [session, setGenerationNodes]);
+
+    const bindAudioNodeTask = useCallback((nodeId: string, taskId: string) => {
+        if (session.signal.aborted || unmountedRef.current) return;
+        setGenerationNodes((prev) => prev.map((node) => (
+            node.id === nodeId && node.type === CanvasNodeType.Audio
+                ? { ...node, metadata: { ...node.metadata, pendingAudioTaskId: taskId } }
+                : node
+        )));
+        void session.flush?.().catch(() => undefined);
+    }, [session, setGenerationNodes]);
+
+    const resumeImageNodeTasks = useCallback(async (node: CanvasNodeData) => {
+        if (!hasResumableImageSlots(node)) return;
+        const active = generationRequestsRef.current.get(node.id);
+        if (active && !active.controller.signal.aborted) return;
+        const slots = (node.metadata?.images ?? []).filter((image) => image.status === NODE_STATUS_LOADING && (image.pendingTaskId || image.pendingRequestId));
+        if (!slots.length) return;
+        const controller = startGenerationRequest(node.id, node.id, node.id, new AbortController());
+        generationRequestsRef.current.get(node.id)!.mediaTarget = { revision: session.getSnapshot().revision, type: CanvasNodeType.Image, originType: node.type };
+        setRunningNodeId(node.id);
+        const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+        const totalImageCount = node.metadata?.images?.length ?? slots.length;
+        let resultAccepted = false;
+        let hasFailure = false;
+        let firstError = "";
+        try {
+            const completed = await Promise.allSettled(
+                slots.map(async (slot) => {
+                    const slotController = new AbortController();
+                    const signal = AbortSignal.any([controller.signal, slotController.signal]);
+                    const check = () => {
+                        if (!session.getSnapshot().nodes.find((item) => item.id === node.id)?.metadata?.images?.some((image) => image.id === slot.id)) {
+                            slotController.abort(new PluginError("PLUGIN_INACTIVE"));
+                        }
+                    };
+                    const release = session.subscribe(check);
+                    let accepted = false;
+                    const slotProgressKey = `node:${node.id}:${slot.id}`;
+                    const onProgress = (update: TaskProgressUpdate) => {
+                        const store = useTaskProgressStore.getState();
+                        store.setProgress(slotProgressKey, update);
+                        if (totalImageCount === 1) store.setProgress(`node:${node.id}`, update);
+                    };
+                    try {
+                        check();
+                        signal.throwIfAborted();
+                        const urls = slot.pendingTaskId
+                            ? await resumeCiyuanImageTask(slot.pendingTaskId, { signal, onProgress })
+                            : await resumeCiyuanImageRequest(slot.pendingRequestId!, { signal });
+                        const applied = await applyImageResults({ nodeId: node.id, signal }, urls, (prev, uploadedList) => {
+                            const firstUploaded = uploadedList[0];
+                            const producedItems: CanvasNodeImage[] = uploadedList.map((uploaded, outputIdx) => ({
+                                id: outputIdx === 0 ? slot.id : nanoid(),
+                                status: NODE_STATUS_SUCCESS,
+                                content: uploaded.url ?? "",
+                                storageKey: uploaded.storageKey,
+                                naturalWidth: uploaded.width,
+                                naturalHeight: uploaded.height,
+                                bytes: uploaded.bytes,
+                                mimeType: uploaded.mimeType,
+                            }));
+                            return prev.map((item) => {
+                                if (item.id !== node.id || !item.metadata?.images?.some((image) => image.id === slot.id)) return item;
+                                const images = item.metadata.images.flatMap((image) => (image.id === slot.id ? producedItems : [image]));
+                                const primary = producedItems[0];
+                                const makePrimary = !item.metadata.primaryImageId || item.metadata.primaryImageId === slot.id || !(item.metadata.storageKey || item.metadata.content);
+                                if (!makePrimary) {
+                                    return { ...item, metadata: { ...item.metadata, images, count: Math.max(item.metadata.count || 0, images.length) } };
+                                }
+                                const isMulti = images.length > 1;
+                                const edge = isMulti ? Math.max(item.width, item.height) : 0;
+                                const imageSize = isMulti && item.metadata.freeResize
+                                    ? { width: item.width, height: item.height }
+                                    : isMulti
+                                        ? fitNodeSize(firstUploaded.width, firstUploaded.height, edge, edge)
+                                        : fitNodeSize(firstUploaded.width, firstUploaded.height, imageConfig.width, imageConfig.height);
+                                const center = { x: item.position.x + item.width / 2, y: item.position.y + item.height / 2 };
+                                return {
+                                    ...item,
+                                    position: { x: center.x - imageSize.width / 2, y: center.y - imageSize.height / 2 },
+                                    ...imageSize,
+                                    metadata: {
+                                        ...item.metadata,
+                                        content: primary.content,
+                                        storageKey: primary.storageKey,
+                                        naturalWidth: primary.naturalWidth,
+                                        naturalHeight: primary.naturalHeight,
+                                        bytes: primary.bytes,
+                                        mimeType: primary.mimeType,
+                                        images,
+                                        count: Math.max(item.metadata.count || 0, images.length),
+                                        primaryImageId: primary.id,
+                                    },
+                                };
+                            });
+                        }, () => { accepted = true; resultAccepted = true; });
+                        if (!applied) throw new PluginError("PLUGIN_INACTIVE");
+                        signal.throwIfAborted();
+                        return true;
+                    } catch (error) {
+                        if (accepted) throw error;
+                        if (unmountedRef.current || session.signal.aborted || signal.aborted || isGenerationCanceled(error)) return false;
+                        const errorDetails = generationErrorMessage(error);
+                        if (!firstError) firstError = errorDetails;
+                        hasFailure = true;
+                        setGenerationNodes((prev) => prev.map((item) => (
+                            item.id === node.id
+                                ? {
+                                      ...item,
+                                      metadata: {
+                                          ...item.metadata,
+                                          images: item.metadata?.images?.map((image) =>
+                                              image.id === slot.id
+                                                  ? { ...image, status: NODE_STATUS_ERROR, errorDetails, pendingTaskId: undefined, pendingRequestId: undefined }
+                                                  : image,
+                                          ),
+                                      },
+                                  }
+                                : item
+                        )));
+                        return false;
+                    } finally {
+                        const store = useTaskProgressStore.getState();
+                        store.clearProgress(slotProgressKey);
+                        if (totalImageCount === 1) store.clearProgress(`node:${node.id}`);
+                        release();
+                    }
+                }),
+            );
+            if (unmountedRef.current || session.signal.aborted || controller.signal.aborted) {
+                if (!resultAccepted) recoverInterruptedLoading(node.id, controller);
+                return;
+            }
+            const currentNode = session.getSnapshot().nodes.find((item) => item.id === node.id);
+            const hasSuccess = resultAccepted || Boolean(
+                currentNode?.metadata?.storageKey ||
+                currentNode?.metadata?.content ||
+                currentNode?.metadata?.images?.some((image) => image.status === NODE_STATUS_SUCCESS),
+            );
+            setGenerationNodes((prev) => prev.map((item) => (
+                item.id === node.id
+                    ? {
+                          ...item,
+                          metadata: {
+                              ...item.metadata,
+                              status: hasSuccess ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
+                              errorDetails: hasSuccess ? undefined : firstError || "恢复图片生成结果失败",
+                          },
+                      }
+                    : item
+            )));
+            const failedReceipt = completed.find((result) => result.status === "rejected");
+            if (failedReceipt) throw failedReceipt.reason;
+            if (hasFailure) toast.error(hasSuccess ? "部分图片恢复失败" : firstError || "恢复图片失败", workbenchMessageOptions.error);
+        } finally {
+            if (finishGenerationRequest(node.id, controller)) setRunningNodeId((current) => (current === node.id ? null : current));
+        }
+    }, [applyImageResults, finishGenerationRequest, recoverInterruptedLoading, session, setGenerationNodes, startGenerationRequest]);
 
     const releaseWebSubmission = useCallback((nodeId: string, submissionId: string) => {
         if (session.signal.aborted || session.getSnapshot().nodes.find((node) => node.id === nodeId)?.metadata?.webVideoSubmissionId !== submissionId) return;
@@ -249,19 +498,60 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         const progressKey = `node:${nodeId}`;
         const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
         try {
-            const result = await requestAudioGeneration(config, prompt, { ...options, onProgress });
+            const result = await requestAudioGeneration(config, prompt, { ...options, onProgress, onAudioTaskCreated: (taskId) => bindAudioNodeTask(nodeId, taskId) });
             const committedSource: { input: Blob | string } | { external: UploadedFile } =
                 typeof result === "string" && !isCiyuanAssetUrl(result) && /^https?:\/\//i.test(result)
                     ? { external: { url: result, bytes: 0, mimeType: "" } }
                     : { input: result };
             await session.commitMediaResult(await withCanvasAssetMirror(committedSource, "audio", signal), signal, (audio) => applyResult(nodeId, "audio", signal, (nodes) =>
                 nodes.map((node) => node.id === nodeId && node.type === CanvasNodeType.Audio
-                    ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt, ...buildAudioGenerationMetadata(config) } } : node), options.taskId),
+                    ? { ...node, metadata: { ...node.metadata, ...audioMetadata(audio), prompt, ...buildAudioGenerationMetadata(config), pendingAudioTaskId: undefined } } : node), options.taskId),
                 mediaReceipt(nodeId, signal, options.taskId, onAccepted));
         } finally {
             useTaskProgressStore.getState().clearProgress(progressKey);
         }
-    }, [session, task.options, applyResult, mediaReceipt]);
+    }, [session, task.options, applyResult, bindAudioNodeTask, mediaReceipt]);
+
+    const resumeAudioNodeTask = useCallback(async (node: CanvasNodeData) => {
+        if (!hasResumableAudioTask(node)) return;
+        const taskId = node.metadata!.pendingAudioTaskId!;
+        const active = generationRequestsRef.current.get(node.id);
+        if (active && !active.controller.signal.aborted) return;
+        const controller = startGenerationRequest(node.id, node.id, node.id, new AbortController());
+        generationRequestsRef.current.get(node.id)!.mediaTarget = { type: CanvasNodeType.Audio, revision: session.getSnapshot().revision };
+        setRunningNodeId(node.id);
+        const progressKey = `node:${node.id}`;
+        const onProgress = (update: TaskProgressUpdate) => useTaskProgressStore.getState().setProgress(progressKey, update);
+        try {
+            const { signal } = controller;
+            const result = await resumeCiyuanAudioTask(taskId, { signal, onProgress });
+            const committedSource: { input: Blob | string } | { external: UploadedFile } =
+                typeof result === "string" && !isCiyuanAssetUrl(result) && /^https?:\/\//i.test(result)
+                    ? { external: { url: result, bytes: 0, mimeType: "" } }
+                    : { input: result };
+            await session.commitMediaResult(
+                await withCanvasAssetMirror(committedSource, "audio", signal),
+                signal,
+                (audio) => applyResult(node.id, "audio", signal, (nodes) =>
+                    nodes.map((item) => item.id === node.id && item.type === CanvasNodeType.Audio
+                        ? { ...item, metadata: { ...item.metadata, ...audioMetadata(audio), pendingAudioTaskId: undefined } }
+                        : item)),
+                mediaReceipt(node.id, signal, undefined, () => undefined),
+            );
+        } catch (error) {
+            if (unmountedRef.current || session.signal.aborted || controller.signal.aborted || isGenerationCanceled(error)) return;
+            const errorDetails = generationErrorMessage(error);
+            setGenerationNodes((prev) => prev.map((item) => (
+                item.id === node.id && item.type === CanvasNodeType.Audio
+                    ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails, pendingAudioTaskId: undefined } }
+                    : item
+            )));
+            throw error;
+        } finally {
+            useTaskProgressStore.getState().clearProgress(progressKey);
+            if (finishGenerationRequest(node.id, controller)) setRunningNodeId((current) => (current === node.id ? null : current));
+        }
+    }, [applyResult, finishGenerationRequest, mediaReceipt, session, setGenerationNodes, startGenerationRequest]);
 
     const completeVideoNodeTask = useCallback(
         async (nodeId: string, submissionId: string | undefined, config: AiConfig, prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, onAccepted: () => void, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = []) => {
@@ -358,7 +648,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     if (!ids.has(node.id) || node.metadata?.tasks?.length || node.metadata?.status !== NODE_STATUS_LOADING) return node;
                     return { ...node, metadata: {
                         ...node.metadata, status: NODE_STATUS_IDLE, errorDetails: undefined,
-                        images: node.metadata.images?.map((image) => image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: "请求已取消" } : image),
+                        pendingAudioTaskId: undefined,
+                        images: node.metadata.images?.map((image) => image.status === NODE_STATUS_LOADING ? { ...image, status: NODE_STATUS_ERROR, errorDetails: "请求已取消", pendingTaskId: undefined, pendingRequestId: undefined } : image),
                         texts: node.metadata.texts?.map((text) => text.status === NODE_STATUS_LOADING ? { ...text, status: NODE_STATUS_ERROR, errorDetails: "请求已取消" } : text),
                     } };
                 }));
@@ -383,6 +674,22 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         }
         const recover = () => {
             for (const node of session.getSnapshot().nodes) {
+                if (hasResumableImageSlots(node)) {
+                    const active = generationRequestsRef.current.get(node.id);
+                    if (!active || active.controller.signal.aborted) {
+                        void handlers.current.resumeImageNodeTasks(node).catch((error) => {
+                            if (!session.signal.aborted && !unmountedRef.current && !isGenerationCanceled(error)) toast.error(generationErrorMessage(error), workbenchMessageOptions.error);
+                        });
+                    }
+                }
+                if (hasResumableAudioTask(node)) {
+                    const active = generationRequestsRef.current.get(node.id);
+                    if (!active || active.controller.signal.aborted) {
+                        void handlers.current.resumeAudioNodeTask(node).catch((error) => {
+                            if (!session.signal.aborted && !unmountedRef.current && !isGenerationCanceled(error)) toast.error(generationErrorMessage(error), workbenchMessageOptions.error);
+                        });
+                    }
+                }
                 if (!hasResumableVideoTask(projectId, node, false)) continue;
                 const active = generationRequestsRef.current.get(node.id);
                 if (active && !active.controller.signal.aborted) continue;
@@ -472,6 +779,9 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     if (!applied) throw new PluginError("PLUGIN_INACTIVE");
                     if (panel && getNodeDefinition(sourceNode.type) === definition) panel.close();
                 } catch (error) {
+                    if (!accepted && (controller.signal.aborted || isGenerationCanceled(error))) {
+                        recoverInterruptedLoading(nodeId, controller);
+                    }
                     if (!accepted && !controller.signal.aborted && !isGenerationCanceled(error) && getNodeDefinition(sourceNode.type) === definition) {
                         const errorDetails = generationErrorMessage(error);
                         setGenerationNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node)));
@@ -567,20 +877,34 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                                 store.setProgress(slotProgressKey, update);
                                 if (imageIds.length === 1) store.setProgress(`node:${rootId}`, update);
                             };
-                            const imageOptions = { ...options, onProgress };
+                            const imageOptions = { ...options, onProgress, onTaskCreated: (handle: ImageTaskHandle) => bindImageSlotTask(rootId, imageId, handle) };
                             try {
                                 check();
                                 signal.throwIfAborted();
-                                const image = referenceImages.length
-                                    ? await requestEdit({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, imageOptions).then((items) => items[0])
-                                    : await requestGeneration({ ...generationConfig, count: "1" }, effectivePrompt, imageOptions).then((items) => items[0]);
-                                const applied = await applyImageResult({ nodeId: rootId, signal, taskId: options.taskId }, image.dataUrl, (prev, uploaded) => {
-                                    const imageSize = fitNodeSize(uploaded.width, uploaded.height, imageConfig.width, imageConfig.height);
-                                    const item: CanvasNodeImage = { id: imageId, status: NODE_STATUS_SUCCESS, content: uploaded.url ?? "", storageKey: uploaded.storageKey, naturalWidth: uploaded.width, naturalHeight: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType };
+                                const items = referenceImages.length
+                                    ? await requestEdit({ ...generationConfig, count: "1" }, effectivePrompt, referenceImages, imageOptions)
+                                    : await requestGeneration({ ...generationConfig, count: "1" }, effectivePrompt, imageOptions);
+                                const urls = items.map((entry) => entry.dataUrl).filter(Boolean);
+                                const applied = await applyImageResults({ nodeId: rootId, signal, taskId: options.taskId }, urls, (prev, uploadedList) => {
+                                    const firstUploaded = uploadedList[0];
+                                    const imageSize = fitNodeSize(firstUploaded.width, firstUploaded.height, imageConfig.width, imageConfig.height);
+                                    const producedItems: CanvasNodeImage[] = uploadedList.map((uploaded, outputIdx) => ({
+                                        id: outputIdx === 0 ? imageId : nanoid(),
+                                        status: NODE_STATUS_SUCCESS,
+                                        content: uploaded.url ?? "",
+                                        storageKey: uploaded.storageKey,
+                                        naturalWidth: uploaded.width,
+                                        naturalHeight: uploaded.height,
+                                        bytes: uploaded.bytes,
+                                        mimeType: uploaded.mimeType,
+                                    }));
                                     return prev.map((node) => {
                                         if (node.id !== rootId || !node.metadata?.images?.some((image) => image.id === imageId)) return node;
-                                        const images = node.metadata?.images?.map((image) => (image.id === imageId ? item : image)) || [];
-                                        if (node.metadata?.primaryImageId) return { ...node, metadata: { ...node.metadata, images } };
+                                        const images = node.metadata?.images?.flatMap((image) => (image.id === imageId ? producedItems : [image])) || producedItems;
+                                        const primary = producedItems[0];
+                                        if (node.metadata?.primaryImageId) {
+                                            return { ...node, metadata: { ...node.metadata, images, count: Math.max(node.metadata?.count || 0, images.length) } };
+                                        }
                                         const center = { x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 };
                                         return {
                                             ...node,
@@ -588,13 +912,14 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                                             ...imageSize,
                                             metadata: {
                                                 ...node.metadata,
-                                                content: item.content,
-                                                storageKey: item.storageKey,
-                                                naturalWidth: item.naturalWidth,
-                                                naturalHeight: item.naturalHeight,
-                                                bytes: item.bytes,
-                                                mimeType: item.mimeType,
+                                                content: primary.content,
+                                                storageKey: primary.storageKey,
+                                                naturalWidth: primary.naturalWidth,
+                                                naturalHeight: primary.naturalHeight,
+                                                bytes: primary.bytes,
+                                                mimeType: primary.mimeType,
                                                 images,
+                                                count: Math.max(node.metadata?.count || 0, images.length),
                                                 primaryImageId: imageId,
                                             },
                                         };
@@ -609,7 +934,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                                 const errorDetails = generationErrorMessage(error);
                                 if (!firstError) firstError = errorDetails;
                                 hasFailure = true;
-                                setGenerationNodes((prev) => prev.map((node) => (node.id === rootId ? { ...node, metadata: { ...node.metadata, images: node.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image)) } } : node)));
+                                setGenerationNodes((prev) => prev.map((node) => (node.id === rootId ? { ...node, metadata: { ...node.metadata, images: node.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails, pendingTaskId: undefined, pendingRequestId: undefined } : image)) } } : node)));
                             } finally {
                                 const store = useTaskProgressStore.getState();
                                 store.clearProgress(slotProgressKey);
@@ -743,16 +1068,19 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     releaseWebSubmission(rootId, webVideoSubmissionId);
                     throw error;
                 }
+                if (!resultAccepted && (controller.signal.aborted || isGenerationCanceled(error))) {
+                    recoverInterruptedLoading(rootId, controller);
+                }
                 if (resultAccepted || controller.signal.aborted || isGenerationCanceled(error)) throw error;
                 const errorDetails = generationErrorMessage(error);
-                setGenerationNodes((prev) => prev.map((node) => node.id === rootId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails } } : node));
+                setGenerationNodes((prev) => prev.map((node) => node.id === rootId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_ERROR, errorDetails, pendingAudioTaskId: undefined } } : node));
                 throw error;
             } finally {
                 if (rootId !== nodeId) finishGenerationRequest(rootId, controller);
                 if (finishGenerationRequest(nodeId, controller)) setRunningNodeId((current) => current === nodeId ? null : current);
             }
         },
-        [applyImageResult, capturePanel, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, openConfigDialog, projectId, runPresetDemoStep, startGenerationRequest],
+        [applyImageResult, applyImageResults, bindAudioNodeTask, bindImageSlotTask, capturePanel, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, isAiConfigReady, openConfigDialog, projectId, recoverInterruptedLoading, runPresetDemoStep, startGenerationRequest],
     );
 
     const handleRetryNode = useCallback(
@@ -821,9 +1149,10 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 generationRequestsRef.current.get(node.id)!.mediaTarget = { revision: session.getSnapshot().revision, type: node.type, originType: node.type, slotId: imageId };
             }
 
+            const retrySlotId = imageId || node.metadata?.primaryImageId || node.metadata?.images?.[0]?.id;
             let resultAccepted = false;
             try {
-                commitCanvas([{ type: "update_node", id: node.id, metadata: { status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
+                commitCanvas([{ type: "update_node", id: node.id, metadata: { status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, pendingAudioTaskId: undefined, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
                 const saved = node.metadata?.references && (hasSavedImageMetadata || node.type === CanvasNodeType.Video) ? resolveMetadataReferences(node.metadata.references) : undefined;
                 const retryImages = saved?.images ?? (useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(node, commandContext.scope)) : []);
                 if (hasSavedImageMetadata && useReferenceImages && !saved?.images.length) throw new Error("参考图片已丢失，无法继续重试");
@@ -862,27 +1191,30 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 }
 
                 const options = task.options(node.id, node.id, controller.signal, imageId);
-                const retrySlotId = imageId || node.metadata?.primaryImageId;
                 const retrySlotKey = retrySlotId ? `node:${node.id}:${retrySlotId}` : `node:${node.id}`;
                 const retryOnProgress = (update: TaskProgressUpdate) => {
                     const store = useTaskProgressStore.getState();
                     store.setProgress(retrySlotKey, update);
                     if (retrySlotKey !== `node:${node.id}`) store.setProgress(`node:${node.id}`, update);
                 };
-                let image;
+                const retryOnTaskCreated = retrySlotId ? (handle: ImageTaskHandle) => bindImageSlotTask(node.id, retrySlotId, handle) : undefined;
+                let items;
                 try {
-                    image = useReferenceImages
-                        ? await requestEdit(generationConfig, prompt, retryImages, { ...options, onProgress: retryOnProgress }).then((items) => items[0])
-                        : await requestGeneration(generationConfig, prompt, { ...options, onProgress: retryOnProgress }).then((items) => items[0]);
+                    items = useReferenceImages
+                        ? await requestEdit(generationConfig, prompt, retryImages, { ...options, onProgress: retryOnProgress, onTaskCreated: retryOnTaskCreated })
+                        : await requestGeneration(generationConfig, prompt, { ...options, onProgress: retryOnProgress, onTaskCreated: retryOnTaskCreated });
                 } finally {
                     const store = useTaskProgressStore.getState();
                     store.clearProgress(retrySlotKey);
                     if (retrySlotKey !== `node:${node.id}`) store.clearProgress(`node:${node.id}`);
                 }
-                const applied = await applyImageResult({ nodeId: node.id, signal: controller.signal, taskId: options.taskId }, image.dataUrl, (prev, uploadedImage) => {
+                const urls = items.map((entry) => entry.dataUrl).filter(Boolean);
+                const applied = await applyImageResults({ nodeId: node.id, signal: controller.signal, taskId: options.taskId }, urls, (prev, uploadedImages) => {
+                    const firstUploaded = uploadedImages[0];
                     const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-                    const retryImage: CanvasNodeImage = {
-                        id: imageId || node.metadata?.primaryImageId || nanoid(),
+                    const targetSlotId = imageId || node.metadata?.primaryImageId || nanoid();
+                    const producedImages: CanvasNodeImage[] = uploadedImages.map((uploadedImage, outputIdx) => ({
+                        id: outputIdx === 0 ? targetSlotId : nanoid(),
                         status: NODE_STATUS_SUCCESS,
                         content: uploadedImage.url ?? "",
                         storageKey: uploadedImage.storageKey,
@@ -890,7 +1222,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                         naturalHeight: uploadedImage.height,
                         bytes: uploadedImage.bytes,
                         mimeType: uploadedImage.mimeType,
-                    };
+                    }));
+                    const primaryRetry = producedImages[0];
                     const generationMetadata = savedImageMetadata?.generationType
                         ? {
                               generationType: savedImageMetadata.generationType,
@@ -906,18 +1239,22 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                         if (item.id !== node.id || imageId && !item.metadata?.images?.some((image) => image.id === imageId)) return item;
                         const makePrimary = !imageId || item.metadata?.primaryImageId === imageId || !(item.metadata?.storageKey || item.metadata?.content);
                         const edge = imageId ? Math.max(item.width, item.height) : 0;
-                        const imageSize = imageId && item.metadata?.freeResize ? { width: item.width, height: item.height } : imageId ? fitNodeSize(uploadedImage.width, uploadedImage.height, edge, edge) : fitNodeSize(uploadedImage.width, uploadedImage.height, imageConfig.width, imageConfig.height);
+                        const imageSize = imageId && item.metadata?.freeResize ? { width: item.width, height: item.height } : imageId ? fitNodeSize(firstUploaded.width, firstUploaded.height, edge, edge) : fitNodeSize(firstUploaded.width, firstUploaded.height, imageConfig.width, imageConfig.height);
+                        const nextImages = item.metadata?.images?.length
+                            ? item.metadata.images.flatMap((current) => (current.id === targetSlotId ? producedImages : [current]))
+                            : producedImages;
                         return {
                             ...item,
                             type: CanvasNodeType.Image,
                             ...(makePrimary ? { width: imageSize.width, height: imageSize.height, ...(imageId ? { position: { x: item.position.x + item.width / 2 - imageSize.width / 2, y: item.position.y + item.height / 2 - imageSize.height / 2 } } : {}) } : {}),
                             metadata: {
                                 ...item.metadata,
-                                ...(makePrimary ? imageMetadata(uploadedImage) : { status: NODE_STATUS_SUCCESS }),
-                                images: item.metadata?.images?.map((current) => (current.id === retryImage.id ? retryImage : current)),
-                                primaryImageId: makePrimary ? retryImage.id : item.metadata?.primaryImageId,
+                                ...(makePrimary ? imageMetadata(firstUploaded) : { status: NODE_STATUS_SUCCESS }),
+                                images: nextImages,
+                                primaryImageId: makePrimary ? primaryRetry.id : item.metadata?.primaryImageId,
                                 prompt,
                                 ...generationMetadata,
+                                count: Math.max(generationMetadata.count || 1, nextImages.length),
                             },
                         };
                     });
@@ -927,6 +1264,9 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 if (webVideoSubmissionId) {
                     releaseWebSubmission(node.id, webVideoSubmissionId);
                     throw error;
+                }
+                if (!resultAccepted && (controller.signal.aborted || isGenerationCanceled(error))) {
+                    recoverInterruptedLoading(node.id, controller, retrySlotId);
                 }
                 if (resultAccepted || controller.signal.aborted || isGenerationCanceled(error)) throw error;
                 const errorDetails = generationErrorMessage(error);
@@ -939,7 +1279,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                                       ...item.metadata,
                                       status: item.metadata?.storageKey || item.metadata?.content ? NODE_STATUS_SUCCESS : NODE_STATUS_ERROR,
                                       errorDetails: item.metadata?.storageKey || item.metadata?.content ? undefined : errorDetails,
-                                      images: item.metadata?.images?.map((image) => (image.id === imageId ? { ...image, status: NODE_STATUS_ERROR, errorDetails } : image)),
+                                      pendingAudioTaskId: undefined,
+                                      images: item.metadata?.images?.map((image) => (image.id === retrySlotId ? { ...image, status: NODE_STATUS_ERROR, errorDetails, pendingTaskId: undefined, pendingRequestId: undefined } : image)),
                                   },
                               }
                             : item,
@@ -950,7 +1291,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 if (finishGenerationRequest(node.id, controller)) setRunningNodeId((current) => current === node.id ? null : current);
             }
         },
-        [applyImageResult, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, handleGenerateNode, isAiConfigReady, openConfigDialog, pollVideoNodeTask, projectId, runPresetDemoStep, startGenerationRequest],
+        [applyImageResults, bindImageSlotTask, completeAudioNodeTask, completeVideoNodeTask, effectiveConfig, finishGenerationRequest, handleGenerateNode, isAiConfigReady, openConfigDialog, pollVideoNodeTask, projectId, recoverInterruptedLoading, runPresetDemoStep, startGenerationRequest],
     );
 
 
@@ -1019,8 +1360,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         [addAsset],
     );
 
-    const handlers = useRef({ handleGenerateNode, handleRetryNode, generateImageFromTextNode, saveNodeAsset, stopGenerationByRunningId, pollVideoNodeTask, effectiveConfig });
-    useLayoutEffect(() => { handlers.current = { handleGenerateNode, handleRetryNode, generateImageFromTextNode, saveNodeAsset, stopGenerationByRunningId, pollVideoNodeTask, effectiveConfig }; });
+    const handlers = useRef({ handleGenerateNode, handleRetryNode, generateImageFromTextNode, saveNodeAsset, stopGenerationByRunningId, pollVideoNodeTask, resumeImageNodeTasks, resumeAudioNodeTask, effectiveConfig });
+    useLayoutEffect(() => { handlers.current = { handleGenerateNode, handleRetryNode, generateImageFromTextNode, saveNodeAsset, stopGenerationByRunningId, pollVideoNodeTask, resumeImageNodeTasks, resumeAudioNodeTask, effectiveConfig }; });
     useLayoutEffect(() => {
         const getNode = (nodeId: string, context: CommandContext) => {
             context.signal.throwIfAborted();

@@ -21,8 +21,10 @@ import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import { type CanvasGenerationMode, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
-import type { CanvasNodeContext, ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
+import type { CanvasNodeContext, CanvasSession, Command, ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
 import { canvasApply, nodeGenerate, nodeStop } from "@infinite-canvas/plugin-sdk/builtin";
+import { executeCommand } from "@workbench/lib/plugins/commands";
+import { canvasBinding } from "@workbench/lib/plugins/runtime";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
 import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
 import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resource-references";
@@ -34,11 +36,12 @@ export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
 type CanvasNodePromptPanelProps = {
     ctx: CanvasNodeContext;
+    session?: CanvasSession;
     mode: CanvasNodeGenerationMode;
     onImageSettingsOpenChange?: (open: boolean) => void;
 };
 
-export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ ctx, session, mode, onImageSettingsOpenChange }: CanvasNodePromptPanelProps) {
     const { node, isGenerating: isRunning } = ctx;
     const nodes = ctx.getNodes();
     const connectedNodes = ctx.getUpstream();
@@ -77,6 +80,16 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
     const report = (error: unknown) => { if (!ctx.scope.signal.aborted) void toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); };
+    const runProjectCommand = <I, O>(command: Command<I, O>, input: I) => {
+        if (session) {
+            return executeCommand(command, input, {
+                scope: canvasBinding(session),
+                session,
+                source: { kind: "ui" },
+            });
+        }
+        return ctx.commands.execute(command, input, { scope: ctx.scope });
+    };
     const onConfigChange = (nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => {
         const current = ctx.getNode(nodeId);
         if (!current) return;
@@ -105,7 +118,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
         if (isRunning || disallowImagesForVideo || missingRequiredVideoRefs || missingRequiredImageRefs || tooManyImageRefs) return;
         const text = hidePrompt ? "" : prompt;
         if (!hidePrompt && !text && !canUseReferences) return;
-        void ctx.commands.execute(nodeGenerate, { nodeId: node.id, mode, prompt: text }, { scope: ctx.scope }).catch((error) => {
+        void runProjectCommand(nodeGenerate, { nodeId: node.id, mode, prompt: text }).catch((error) => {
             if (!isNodeGenerationStopped(error)) report(error);
         });
     };
@@ -205,7 +218,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                     type="button" variant={isRunning ? "destructive" : "default"}
                     className="h-10 min-w-16 shrink-0 rounded-full px-3"
                     disabled={!isRunning && (disallowImagesForVideo || missingRequiredVideoRefs || missingRequiredImageRefs || tooManyImageRefs || (!hidePrompt && !prompt && !canUseReferences))}
-                    onClick={() => (isRunning ? void ctx.commands.execute(nodeStop, { nodeId: node.id, confirm: true }, { scope: ctx.scope }).catch(report) : submit())}
+                    onClick={() => (isRunning ? void runProjectCommand(nodeStop, { nodeId: node.id, confirm: true }).catch(report) : submit())}
                     aria-label={(isRunning ? "停止生成" : "生成")}
                 >
                     <span className="flex items-center gap-1.5">
