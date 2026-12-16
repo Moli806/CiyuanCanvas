@@ -45,6 +45,7 @@ export function normalizeModel3DQuality(raw: unknown, spec?: Pick<CiyuanModel3DS
 }
 
 export function normalizeModel3DSmoothness(raw: unknown, spec?: Pick<CiyuanModel3DSpec, "smoothness" | "default_smoothness">): string {
+    if (spec && Array.isArray(spec.smoothness) && spec.smoothness.length === 0) return "";
     const allowed = spec?.smoothness?.length ? spec.smoothness : [...DEFAULT_MODEL3D_SMOOTHNESS];
     const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
     if (value && allowed.includes(value)) return value;
@@ -95,7 +96,7 @@ export function validateModel3DViews(
     imageCount: number,
     allowedViews: readonly string[] = DEFAULT_MODEL3D_VIEWS,
 ): { normalized?: string[]; error?: string } {
-    if (!views?.length || imageCount <= 0) return {};
+    if (!allowedViews.length || !views?.length || imageCount <= 0) return {};
     const sliced = views.slice(0, imageCount).map((item) => item.trim().toLowerCase());
     if (sliced.every((item) => !item || item === "auto")) {
         return {};

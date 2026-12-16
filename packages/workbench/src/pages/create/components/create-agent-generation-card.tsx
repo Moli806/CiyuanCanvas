@@ -196,15 +196,18 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
             ? ""
             : refCount < model3dMinRefs
               ? `当前 3D 模型至少需要 ${model3dMinRefs} 张参考图（仅支持 1–${model3dMaxRefs ?? 6} 张图片），请先上传或由助手先生成图片。`
-              : model3dMaxRefs !== undefined && refCount > model3dMaxRefs
-                ? `当前 3D 模型最多支持 ${model3dMaxRefs} 张参考图。`
-                : validateModel3DViews(rawModel3dViews, refCount, model3dSpec?.views).error || "";
+              : refCount === 0 && model3dMinRefs === 0 && !prompt.trim()
+                ? "当前 3D 模型在无参考图时需填写文字描述，或先上传 1 张参考图。"
+                : model3dMaxRefs !== undefined && refCount > model3dMaxRefs
+                  ? `当前 3D 模型最多支持 ${model3dMaxRefs} 张参考图。`
+                  : (model3dSpec?.views && model3dSpec.views.length === 0 ? "" : validateModel3DViews(rawModel3dViews, refCount, model3dSpec?.views).error || "");
     const model3dPrice =
         kind === "model3d" && model3dModelName
             ? resolveModelPrice(pricingMap[model3dModelName], {
                   capability: "model3d",
                   quality: model3dQuality,
                   texture: model3dTexture,
+                  hasImage: refCount > 0,
                   userGroup,
                   groupRatios,
                   autoGroups,

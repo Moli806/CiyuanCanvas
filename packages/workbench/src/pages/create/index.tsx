@@ -130,7 +130,7 @@ export default function CreatePage() {
             const hasVideoOrAudio = files.some((file) => file.type.startsWith("video/") || file.type.startsWith("audio/") || /\.(mp4|webm|mov|mp3|wav|m4a|ogg)$/i.test(file.name));
             const images = files.filter((file) => (file.type ? file.type.startsWith("image/") : !/\.(mp4|webm|mov|mp3|wav|m4a|ogg|txt|md|json|glb)$/i.test(file.name)));
             if (hasVideoOrAudio || images.length !== files.length) {
-                toast.warning("当前 3D 模型仅支持上传 1–6 张图片，不支持视频、音频或其他文件。", workbenchMessageOptions.warning);
+                toast.warning(`当前 3D 模型仅支持上传图片（最多 ${model3dMaxImages} 张），不支持视频、音频或其他文件。`, workbenchMessageOptions.warning);
             }
             if (!images.length) return;
             const room = Math.max(0, model3dMaxImages - references.length);
@@ -198,7 +198,7 @@ export default function CreatePage() {
     const videoLimits = useMemo(() => getVideoReferenceLimits(videoSpec, framesMode), [videoSpec, framesMode]);
     const activeModel3DModelName = modelOptionName((type === "model3d" ? workbenchModel : "") || generationConfig.model3dModel || generationConfig.model);
     const model3dSpec = getCiyuanModel(activeModel3DModelName)?.model3d;
-    const model3dPromptOptional = Boolean(type === "model3d" && isModel3DPromptOptional(activeModel3DModelName, model3dSpec));
+    const model3dPromptOptional = Boolean(type === "model3d" && isModel3DPromptOptional(activeModel3DModelName, model3dSpec, references.length));
     const model3dMinImages = getModel3DMinImages(activeModel3DModelName, model3dSpec);
     const model3dMaxImages = getModel3DMaxImages(activeModel3DModelName, model3dSpec);
     const handleModel3DViewChange = useCallback((index: number, view: string) => {
@@ -394,7 +394,7 @@ export default function CreatePage() {
 
     const addVideoFiles = async (files: File[]) => {
         if (type === "model3d") {
-            toast.warning("当前 3D 模型仅支持上传 1–6 张图片，不支持上传视频。", workbenchMessageOptions.warning);
+            toast.warning(`当前 3D 模型仅支持上传图片（最多 ${model3dMaxImages} 张），不支持上传视频。`, workbenchMessageOptions.warning);
             return;
         }
         if (type !== "video") return;
@@ -529,7 +529,11 @@ export default function CreatePage() {
                 toast.warning(`当前 3D 模型需要 ${minImg}–${maxImg} 张参考图，请先上传或生成参考图。`, workbenchMessageOptions.warning);
                 return;
             }
-            const viewCheck = validateModel3DViews(rawViews ?? [], agentRefs.length, mSpec?.views);
+            if (agentRefs.length === 0 && minImg === 0 && !text.trim()) {
+                toast.warning("当前 3D 模型在无参考图时需填写提示词，或先上传参考图。", workbenchMessageOptions.warning);
+                return;
+            }
+            const viewCheck = mSpec?.views && mSpec.views.length === 0 ? {} : validateModel3DViews(rawViews ?? [], agentRefs.length, mSpec?.views);
             if (viewCheck.error) {
                 toast.warning(viewCheck.error, workbenchMessageOptions.warning);
                 return;
@@ -606,10 +610,18 @@ export default function CreatePage() {
         if (!prompt.trim() && !promptOptional) return;
         if (type === "model3d") {
             if (references.length < model3dMinImages || references.length > model3dMaxImages) {
-                toast.warning(`当前 3D 模型需要上传 ${model3dMinImages}–${model3dMaxImages} 张图片。`, workbenchMessageOptions.warning);
+                toast.warning(
+                    model3dMinImages === 0
+                        ? `当前 3D 模型最多支持 ${model3dMaxImages} 张图片。`
+                        : `当前 3D 模型需要上传 ${model3dMinImages}–${model3dMaxImages} 张图片。`,
+                    workbenchMessageOptions.warning,
+                );
                 return;
             }
-            const viewCheck = validateModel3DViews(model3dViews, references.length, model3dSpec?.views);
+            const viewCheck =
+                model3dSpec?.views && model3dSpec.views.length === 0
+                    ? {}
+                    : validateModel3DViews(model3dViews, references.length, model3dSpec?.views);
             if (viewCheck.error) {
                 toast.warning(viewCheck.error, workbenchMessageOptions.warning);
                 return;

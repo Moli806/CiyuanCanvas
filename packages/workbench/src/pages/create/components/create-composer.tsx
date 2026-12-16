@@ -236,9 +236,9 @@ export function CreateComposer({
         if (type === "image") return { showTriggerPrice: false, showDropdownPrice: true, resolution: activeImageScale, params: imagePricingParams };
         if (type === "video") return { showTriggerPrice: false, showDropdownPrice: true, hasReferenceVideo, resolution: activeResolution };
         if (isAudioType) return { showTriggerPrice: false, showDropdownPrice: true, charTier: audioCharTier };
-        if (isModel3DType) return { showTriggerPrice: false, showDropdownPrice: true, quality: model3dQuality, texture: model3dTexture };
+        if (isModel3DType) return { showTriggerPrice: false, showDropdownPrice: true, quality: model3dQuality, texture: model3dTexture, hasImage: references.length > 0 };
         return undefined;
-    }, [type, isAudioType, isModel3DType, activeImageScale, imagePricingParams, hasReferenceVideo, activeResolution, audioCharTier, model3dQuality, model3dTexture]);
+    }, [type, isAudioType, isModel3DType, activeImageScale, imagePricingParams, hasReferenceVideo, activeResolution, audioCharTier, model3dQuality, model3dTexture, references.length]);
 
     const activeModelPrice = useMemo(() => {
         if ((type !== "image" && type !== "video" && !isAudioType && !isModel3DType) || !activeModelName) return null;
@@ -251,13 +251,14 @@ export function CreateComposer({
             charTier: isAudioType ? audioCharTier : undefined,
             quality: isModel3DType ? model3dQuality : undefined,
             texture: isModel3DType ? model3dTexture : undefined,
+            hasImage: isModel3DType ? references.length > 0 : undefined,
             userGroup,
             groupRatios,
             autoGroups,
             params: type === "image" ? imagePricingParams : undefined,
             spec: ciyuanModel,
         });
-    }, [type, isAudioType, isModel3DType, activeModelName, pricingMap, imageCount, hasReferenceVideo, activeImageScale, activeResolution, billedSeconds, audioCharTier, model3dQuality, model3dTexture, userGroup, groupRatios, autoGroups, imagePricingParams, ciyuanModel]);
+    }, [type, isAudioType, isModel3DType, activeModelName, pricingMap, imageCount, hasReferenceVideo, activeImageScale, activeResolution, billedSeconds, audioCharTier, model3dQuality, model3dTexture, references.length, userGroup, groupRatios, autoGroups, imagePricingParams, ciyuanModel]);
 
     const pickerFilter = useMemo(() => {
         if (type === "music") return (name: string) => getCiyuanAudioMode(name) === "music";
@@ -294,14 +295,14 @@ export function CreateComposer({
     const tooManyImageRefs = Boolean(type === "image" && imageMaxRefs !== undefined && references.length > imageMaxRefs);
     const requiredModel3DRefsMissing = Boolean(isModel3DType && references.length < model3dMinRefs);
     const tooManyModel3DRefs = Boolean(isModel3DType && model3dMaxRefs !== undefined && references.length > model3dMaxRefs);
-    const model3dViewError = isModel3DType
+    const model3dViewError = isModel3DType && !(model3dSpec?.views && model3dSpec.views.length === 0)
         ? validateModel3DViews(model3dViews, references.length, model3dSpec?.views).error || ""
         : "";
     const editUnsupportedConflict = Boolean(type === "image" && !supportsImageEdit && references.length > 0);
     const specBlocked = Boolean(type === "video" && videoSpec?.spec_required);
     const hideVideoPrompt = Boolean(type === "video" && videoSpec?.prompt_optional);
     const hideImagePrompt = Boolean(type === "image" && isImagePromptOptional(activeModelName, imageSpec));
-    const hideModel3DPrompt = Boolean(isModel3DType && isModel3DPromptOptional(activeModelName, model3dSpec));
+    const hideModel3DPrompt = Boolean(isModel3DType && isModel3DPromptOptional(activeModelName, model3dSpec, references.length));
     const hidePrompt = hideVideoPrompt || hideImagePrompt || hideModel3DPrompt;
     const promptRequired = !hidePrompt;
 
@@ -483,7 +484,7 @@ export function CreateComposer({
                                             </div>
                                         </TooltipContent>
                                     </Tooltip>
-                                    {isModel3DType && onModel3DViewChange ? (
+                                    {isModel3DType && onModel3DViewChange && (model3dSpec?.views ? model3dSpec.views.length > 0 : true) ? (
                                         <select
                                             aria-label={`图片 ${index + 1} 视角`}
                                             value={model3dViews[index] || "auto"}
@@ -540,7 +541,9 @@ export function CreateComposer({
                 {hidePrompt ? (
                     <div className="px-1 py-2 text-sm text-muted-foreground">
                         {hideModel3DPrompt
-                            ? `请上传 ${model3dMinRefs || 1}–${model3dMaxRefs ?? 6} 张图片（支持单图或多视角图：正面/背面/左侧/右侧/顶视/底视），选择模型质量与贴图精度后即可生成 3D 模型，无需输入提示词。`
+                            ? model3dMinRefs === 0
+                                ? `已上传参考图（${activeModelName} 支持单图生成 3D），选择模型质量与贴图精度后即可生成，无需输入提示词。`
+                                : `请上传 ${model3dMinRefs || 1}–${model3dMaxRefs ?? 6} 张图片（支持单图或多视角图：正面/背面/左侧/右侧/顶视/底视），选择模型质量与贴图精度后即可生成 3D 模型，无需输入提示词。`
                             : hideImagePrompt
                               ? `请上传 ${imageMinRefs || 1} 张需要超清放大的图片并选择清晰度，无需输入提示词。`
                               : videoLimits.images === 0
@@ -558,7 +561,9 @@ export function CreateComposer({
                                   ? "描述画面主体、风格、构图、光线和用途，输入 @ 引用参考图…"
                                   : type === "video"
                                     ? "描述镜头运动、主体动作、场景氛围和画面风格，输入 @ 引用参考图…"
-                                    : "描述要生成的声音内容、语气和用途，例如温暖自然的中文旁白…"
+                                    : isModel3DType
+                                      ? "描述想生成的 3D 模型主体、造型、材质与风格，或上传 1 张参考图按图生 3D…"
+                                      : "描述要生成的声音内容、语气和用途，例如温暖自然的中文旁白…"
                         }
                         onChange={onPromptChange}
                         onSubmit={disabled ? () => undefined : onGenerate}
@@ -594,7 +599,7 @@ export function CreateComposer({
                                   : isAudioType
                                     ? audioSpec?.mode === "music"
                                         ? `${clampMusicDuration(config.audioDuration, audioSpec)}秒 · 按首计费`
-                                        : activeModelName === "Seed-Audio-1.5" && audioCharTier
+                                        : (pricingMap[activeModelName]?.billing_expr?.includes("char_tier") || activeModelName === "Seed-Audio-1.5" || activeModelName.startsWith("MiniMax-Speech-2.8")) && audioCharTier
                                           ? `${promptCharCount > 0 ? `${promptCharCount} 字（${audioCharTier} 字档）` : `${audioCharTier} 字档`} · 按次计费`
                                           : "按条计费"
                                     : activeModelPrice.unit === "second"

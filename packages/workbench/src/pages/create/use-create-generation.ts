@@ -780,6 +780,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                 mimeType: item.type,
             }));
             const result = await requestCiyuanModel3DGeneration(activeConfig, modelName, mediaInputs, {
+                prompt: options.prompt,
                 views: options.views,
                 signal,
                 onProgress,

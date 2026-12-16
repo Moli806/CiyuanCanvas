@@ -393,6 +393,7 @@ export function buildAudioGeneratePayload(request: Pick<AudioModelRequest, "call
 export function buildModel3DGeneratePayload(options: {
     model: string;
     images: string[];
+    prompt?: string;
     quality?: string;
     smoothness?: string;
     texture?: string;
@@ -410,21 +411,35 @@ export function buildModel3DGeneratePayload(options: {
     if (options.images.length < minImages || options.images.length > maxImages) {
         throw new Error(`${model} 需上传 ${minImages}–${maxImages} 张图片`);
     }
-    const viewCheck = validateModel3DViews(options.views, options.images.length, spec.views);
+    const cleanPrompt = (options.prompt || "").trim();
+    if (options.images.length === 0) {
+        if (!cleanPrompt) {
+            throw new Error(`${model} 未上传参考图时，请先输入描述提示词`);
+        }
+        if (spec.max_prompt && cleanPrompt.length > spec.max_prompt) {
+            throw new Error(`${model} 提示词最多 ${spec.max_prompt} 字`);
+        }
+    }
+    const viewCheck = spec.views && spec.views.length === 0 ? {} : validateModel3DViews(options.views, options.images.length, spec.views);
     if (viewCheck.error) {
         throw new Error(viewCheck.error);
     }
+    const smoothness = normalizeModel3DSmoothness(options.smoothness, spec);
     const params: Record<string, unknown> = {
         images: options.images,
         quality: normalizeModel3DQuality(options.quality, spec),
-        smoothness: normalizeModel3DSmoothness(options.smoothness, spec),
+        ...(smoothness ? { smoothness } : {}),
         texture: normalizeModel3DTexture(options.texture, spec),
         output_format: normalizeModel3DFormat(options.outputFormat, spec),
     };
     if (viewCheck.normalized) {
         params.views = viewCheck.normalized;
     }
-    return { model, params };
+    return {
+        model,
+        ...(options.images.length === 0 && cleanPrompt ? { prompt: cleanPrompt } : {}),
+        params,
+    };
 }
 
 async function fetchMediaTaskModel3D(taskId: string, signal?: AbortSignal, onProgress?: (update: TaskProgressUpdate) => void): Promise<Blob | string> {
@@ -446,7 +461,7 @@ export async function requestCiyuanModel3DGeneration(
     config: Pick<AiConfig, "model3dQuality" | "model3dSmoothness" | "model3dTexture" | "model3dFormat">,
     modelName: string,
     images: ModelMediaInput[],
-    options?: { views?: string[]; signal?: AbortSignal; onProgress?: (update: TaskProgressUpdate) => void; onTaskCreated?: (taskId: string) => void },
+    options?: { prompt?: string; views?: string[]; signal?: AbortSignal; onProgress?: (update: TaskProgressUpdate) => void; onTaskCreated?: (taskId: string) => void },
 ): Promise<Blob | string> {
     const signal = options?.signal;
     const entry = getCiyuanModel(modelName);
@@ -456,14 +471,18 @@ export async function requestCiyuanModel3DGeneration(
     if (images.length < minImages || images.length > maxImages) {
         throw new Error(`${modelName} 需上传 ${minImages}–${maxImages} 张图片`);
     }
-    const viewCheck = validateModel3DViews(options?.views, images.length, spec?.views);
+    if (images.length === 0 && !(options?.prompt || "").trim()) {
+        throw new Error(`${modelName} 未上传参考图时，请先输入描述提示词`);
+    }
+    const viewCheck = spec?.views && spec.views.length === 0 ? {} : validateModel3DViews(options?.views, images.length, spec?.views);
     if (viewCheck.error) {
         throw new Error(viewCheck.error);
     }
-    const uploadedImages = await Promise.all(images.map((item) => uploadVideoRefImage(item, signal)));
+    const uploadedImages = images.length > 0 ? await Promise.all(images.map((item) => uploadVideoRefImage(item, signal))) : [];
     const payload = buildModel3DGeneratePayload({
         model: modelName,
         images: uploadedImages,
+        prompt: options?.prompt,
         quality: config.model3dQuality,
         smoothness: config.model3dSmoothness,
         texture: config.model3dTexture,

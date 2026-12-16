@@ -40,6 +40,7 @@ export type ModelPriceContext = {
     charTier?: string;
     quality?: string;
     texture?: string;
+    hasImage?: boolean;
     userGroup?: string;
     groupRatios?: Record<string, number>;
     autoGroups?: string[];
@@ -727,6 +728,7 @@ export function resolveModelPrice(entry: CiyuanPricingEntry | undefined, context
                     char_tier: context.charTier || "1-200",
                     quality: context.quality || context.spec?.model3d?.default_quality || "medium",
                     texture: context.texture || context.spec?.model3d?.default_texture || "standard",
+                    has_image: Boolean(context.hasImage),
                     max_mode: false,
                 },
                 vars: {

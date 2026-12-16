@@ -73,6 +73,8 @@ export type CiyuanAudioSpec = {
 export type CiyuanModel3DSpec = {
     min_images: number;
     max_images: number;
+    supports_text?: boolean;
+    max_prompt?: number;
     prompt_optional?: boolean;
     qualities?: string[];
     default_quality?: string;
@@ -84,7 +86,10 @@ export type CiyuanModel3DSpec = {
     formats?: string[];
 };
 
-export function isModel3DPromptOptional(modelName: string, spec?: CiyuanModel3DSpec): boolean {
+export function isModel3DPromptOptional(modelName: string, spec?: CiyuanModel3DSpec, imageCount = 0): boolean {
+    if (spec && (spec.supports_text || spec.min_images === 0)) {
+        return imageCount > 0;
+    }
     if (typeof spec?.prompt_optional === "boolean") return spec.prompt_optional;
     return modelName.trim() === "Seed3D-3.0" || Boolean(spec);
 }
@@ -174,6 +179,27 @@ export type CiyuanPricingSnapshot = {
 };
 
 let catalog: CiyuanModel[] = [];
+const TEXT_AND_SINGLE_IMAGE_MODEL3D_IDS = new Set([
+    "Hyper-Rodin-Gen-2.5",
+    "Tripo-P2",
+    "Tripo-V3.1",
+]);
+
+function normalizeCiyuanModel(item: CiyuanModel): CiyuanModel {
+    if (item.capability !== "model3d" || !item.model3d || !TEXT_AND_SINGLE_IMAGE_MODEL3D_IDS.has(item.id)) {
+        return item;
+    }
+    return {
+        ...item,
+        model3d: {
+            ...item.model3d,
+            min_images: 0,
+            max_images: 1,
+            supports_text: true,
+            max_prompt: item.model3d.max_prompt ?? 1024,
+        },
+    };
+}
 const textModelsCache = new Map<string, { promise: Promise<CiyuanTextModel[]>; at: number }>();
 
 registerCiyuanSessionReset(() => {
@@ -182,7 +208,7 @@ registerCiyuanSessionReset(() => {
 });
 
 export function setCiyuanCatalog(models: CiyuanModel[], textModels: CiyuanTextModel[] = []) {
-    catalog = models;
+    catalog = models.map(normalizeCiyuanModel);
     if (textModels.length > 0) {
         mergeCiyuanCatalog(textModels.map((item) => ({ id: item.id, capability: "text", icon: item.icon })));
     }
@@ -214,7 +240,8 @@ export function usesSourceVideoDuration(spec?: CiyuanVideoSpec) {
 
 export function mergeCiyuanCatalog(models: CiyuanModel[]) {
     const merged = new Map(catalog.map((item) => [item.id, item]));
-    for (const item of models) {
+    for (const rawItem of models) {
+        const item = normalizeCiyuanModel(rawItem);
         const existing = merged.get(item.id);
         merged.set(item.id, existing ? { ...existing, icon: item.icon || existing.icon } : item);
     }

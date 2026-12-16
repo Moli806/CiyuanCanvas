@@ -37,10 +37,12 @@ export function formatCiyuanModel3DSummary(config: Partial<AiConfig>, modelId?: 
     const format = normalizeModel3DFormat(config.model3dFormat, spec);
     return [
         model3DQualityLabel(quality),
-        model3DSmoothnessLabel(smoothness),
+        smoothness ? model3DSmoothnessLabel(smoothness) : "",
         model3DTextureLabel(texture),
         model3DFormatLabel(format),
-    ].join(" · ");
+    ]
+        .filter(Boolean)
+        .join(" · ");
 }
 
 export function CiyuanModel3DSettingsPanel({
@@ -61,7 +63,8 @@ export function CiyuanModel3DSettingsPanel({
     const modelName = modelOptionName(model || config.model3dModel || config.model || "");
     const spec = getCiyuanModel(modelName)?.model3d;
     const qualities = spec?.qualities?.length ? spec.qualities : [...DEFAULT_MODEL3D_QUALITIES];
-    const smoothnessOptions = spec?.smoothness?.length ? spec.smoothness : [...DEFAULT_MODEL3D_SMOOTHNESS];
+    const hasSmoothness = !(spec && Array.isArray(spec.smoothness) && spec.smoothness.length === 0);
+    const smoothnessOptions = hasSmoothness ? (spec?.smoothness?.length ? spec.smoothness : [...DEFAULT_MODEL3D_SMOOTHNESS]) : [];
     const textures = spec?.textures?.length ? spec.textures : [...DEFAULT_MODEL3D_TEXTURES];
     const formats = spec?.formats?.length ? spec.formats : [...DEFAULT_MODEL3D_FORMATS];
 
@@ -87,20 +90,22 @@ export function CiyuanModel3DSettingsPanel({
                     ))}
                 </div>
             </SettingGroup>
-            <SettingGroup title="表面光滑度" color={theme.node.muted}>
-                <div className="grid grid-cols-2 gap-2">
-                    {smoothnessOptions.map((s) => (
-                        <OptionPill
-                            key={s}
-                            selected={activeSmoothness === s}
-                            theme={theme}
-                            onClick={() => onConfigChange("model3dSmoothness", s)}
-                        >
-                            {MODEL3D_SMOOTHNESS_LABELS[s] || s}
-                        </OptionPill>
-                    ))}
-                </div>
-            </SettingGroup>
+            {hasSmoothness ? (
+                <SettingGroup title="表面光滑度" color={theme.node.muted}>
+                    <div className="grid grid-cols-2 gap-2">
+                        {smoothnessOptions.map((s) => (
+                            <OptionPill
+                                key={s}
+                                selected={activeSmoothness === s}
+                                theme={theme}
+                                onClick={() => onConfigChange("model3dSmoothness", s)}
+                            >
+                                {MODEL3D_SMOOTHNESS_LABELS[s] || s}
+                            </OptionPill>
+                        ))}
+                    </div>
+                </SettingGroup>
+            ) : null}
             <SettingGroup title="贴图精度" color={theme.node.muted}>
                 <div className="grid grid-cols-3 gap-2">
                     {textures.map((tex) => (

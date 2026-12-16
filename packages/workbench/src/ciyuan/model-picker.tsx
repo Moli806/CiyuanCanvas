@@ -19,6 +19,7 @@ export type ModelPickerPricingContext = {
     charTier?: string;
     quality?: string;
     texture?: string;
+    hasImage?: boolean;
     params?: Record<string, unknown>;
     showTriggerPrice?: boolean;
     showDropdownPrice?: boolean;
@@ -61,6 +62,7 @@ const MODEL_FAMILY_ORDER = [
     "HappyHorse-",
     "HappyWan-",
     "Vidu-",
+    "PixVerse-",
     "MiniMax-H",
     "Omini-",
     "视频超分",
@@ -68,8 +70,11 @@ const MODEL_FAMILY_ORDER = [
     "SeedMusic-",
     "Seed-Audio-",
     "Seed-TTS-",
+    "MiniMax-Speech-",
     "Qwen-TTS",
     "Seed3D-",
+    "Hyper-",
+    "Tripo-",
     "gpt-",
     "claude-",
     "gemini-",
@@ -225,6 +230,7 @@ export function CiyuanModelPicker({
             charTier: pricingContext?.charTier,
             quality: pricingContext?.quality,
             texture: pricingContext?.texture,
+            hasImage: pricingContext?.hasImage,
             userGroup,
             groupRatios,
             autoGroups,

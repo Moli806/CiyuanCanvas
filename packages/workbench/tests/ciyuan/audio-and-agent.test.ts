@@ -427,6 +427,25 @@ test("图片超清 prompt-optional rules, audio char_tier pricing, voice compati
     assert.equal(sanitizeCiyuanVoice("zh_female_tuanzi_uranus_bigtts", "Seed-Audio-1.0"), "");
     assert.equal(sanitizeCiyuanVoice("zh_female_tuanzi_uranus_bigtts", "Seed-Audio-1.5"), "zh_female_tuanzi_uranus_bigtts");
     assert.equal(sanitizeCiyuanVoice("7592679314714268186", "Seed-TTS-3.0"), "7592679314714268186");
+    assert.equal(getCiyuanVoicePresets("MiniMax-Speech-2.8-HD")[0]?.id, "7592679314714268186");
+    assert.equal(sanitizeCiyuanVoice("zh_female_tuanzi_uranus_bigtts", "MiniMax-Speech-2.8-HD"), "");
+    assert.equal(sanitizeCiyuanVoice("7366933865698431515", "MiniMax-Speech-2.8-Turbo"), "7366933865698431515");
+
+    const mmPricing = {
+        model_name: "MiniMax-Speech-2.8-HD",
+        quota_type: 1,
+        billing_mode: "tiered_expr",
+        billing_expr: 'u("char_tier") == "1001-3000" ? 1.2 : u("char_tier") == "501-1000" ? 0.4 : u("char_tier") == "201-500" ? 0.2 : 0.08',
+        enable_groups: ["default"],
+    };
+    assert.equal(resolveModelPrice(mmPricing, { capability: "audio", charTier: "1-200" })?.totalPrice, 0.08);
+    assert.equal(resolveModelPrice(mmPricing, { capability: "audio", charTier: "201-500" })?.totalPrice, 0.2);
+
+    const familySorted = ["Tripo-P2", "PixVerse-V7-720p", "Vidu-Q4-720p", "Hyper-Rodin-Gen-2.5", "Seed3D-3.0", "MiniMax-Speech-2.8-HD", "Qwen-TTS"].sort(compareModelNames);
+    assert.equal(familySorted.indexOf("Vidu-Q4-720p") < familySorted.indexOf("PixVerse-V7-720p"), true);
+    assert.equal(familySorted.indexOf("MiniMax-Speech-2.8-HD") < familySorted.indexOf("Qwen-TTS"), true);
+    assert.equal(familySorted.indexOf("Seed3D-3.0") < familySorted.indexOf("Hyper-Rodin-Gen-2.5"), true);
+    assert.equal(familySorted.indexOf("Hyper-Rodin-Gen-2.5") < familySorted.indexOf("Tripo-P2"), true);
 
     assert.equal(hasBrandIcon("Stepfun.Color"), true);
     assert.equal(hasBrandIcon("Stepfun"), true);

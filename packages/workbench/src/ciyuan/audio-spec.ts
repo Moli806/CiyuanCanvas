@@ -82,7 +82,7 @@ export const CANVAS_VOICE_PRESETS: CiyuanVoicePreset[] = [
     { id: "7595864466315547142", label: "唐僧", gender: "male", category: "角色" },
 ];
 
-const CANVAS_VOICE_MODELS = new Set(["Seed-Audio-1.0", "Seed-TTS-3.0"]);
+const CANVAS_VOICE_MODELS = new Set(["Seed-Audio-1.0", "Seed-TTS-3.0", "MiniMax-Speech-2.8-HD", "MiniMax-Speech-2.8-Turbo"]);
 const NOVEL_VOICE_MODELS = new Set(["Seed-Audio-1.5", "Qwen-TTS"]);
 
 export function getCiyuanVoicePresets(modelName?: string): CiyuanVoicePreset[] {

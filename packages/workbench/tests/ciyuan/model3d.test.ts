@@ -95,9 +95,9 @@ initializeStorage(
     ) as unknown as StorageAdapter,
 );
 
-const { getModel3DMaxImages, getModel3DMinImages, isModel3DPromptOptional, setCiyuanCatalog } = await import("../../src/ciyuan/catalog.ts");
+const { getCiyuanModel, getModel3DMaxImages, getModel3DMinImages, isModel3DPromptOptional, setCiyuanCatalog } = await import("../../src/ciyuan/catalog.ts");
 const { buildModel3DGeneratePayload } = await import("../../src/ciyuan/model-call.ts");
-const { validateModel3DViews } = await import("../../src/ciyuan/model3d-spec.ts");
+const { normalizeModel3DSmoothness, validateModel3DViews } = await import("../../src/ciyuan/model3d-spec.ts");
 const { compareModelNames } = await import("../../src/ciyuan/model-picker.tsx");
 const { resolveModelPrice } = await import("../../src/ciyuan/pricing.ts");
 const { createCreateAgentTools } = await import("../../src/pages/create/create-agent-tools.ts");
@@ -121,6 +121,63 @@ function seedModel3DCatalog() {
                 textures: ["none", "standard", "detailed"],
                 default_texture: "standard",
                 views: ["front", "back", "left", "right", "top", "bottom"],
+                formats: ["glb"],
+            },
+        },
+        {
+            id: "Hyper-Rodin-Gen-2.5",
+            capability: "model3d",
+            transport: "media-task",
+            model3d: {
+                min_images: 0,
+                max_images: 1,
+                supports_text: true,
+                max_prompt: 1024,
+                qualities: ["low", "medium"],
+                default_quality: "medium",
+                smoothness: [],
+                default_smoothness: "",
+                textures: ["none", "standard"],
+                default_texture: "standard",
+                views: [],
+                formats: ["glb"],
+            },
+        },
+        {
+            id: "Tripo-P2",
+            capability: "model3d",
+            transport: "media-task",
+            model3d: {
+                min_images: 0,
+                max_images: 1,
+                supports_text: true,
+                max_prompt: 1024,
+                qualities: ["low", "medium"],
+                default_quality: "medium",
+                smoothness: [],
+                default_smoothness: "",
+                textures: ["none", "standard", "detailed"],
+                default_texture: "standard",
+                views: [],
+                formats: ["glb"],
+            },
+        },
+        {
+            id: "Tripo-V3.1",
+            capability: "model3d",
+            transport: "media-task",
+            model3d: {
+                min_images: 0,
+                max_images: 1,
+                supports_text: true,
+                max_prompt: 1024,
+                qualities: ["low", "medium", "high"],
+                default_quality: "medium",
+                smoothness: [],
+                default_smoothness: "",
+                textures: ["none", "standard", "detailed"],
+                default_texture: "standard",
+                views: [],
                 formats: ["glb"],
             },
         },
@@ -320,5 +377,125 @@ test("createCreateAgentTools generate_3d and canvas_list_models model3d expose m
         assert.deepEqual(listed.models[0]?.model3dSpec?.formats, ["glb"]);
     } finally {
         useConfigStore.setState({ config: prevConfig });
+    }
+});
+
+test("E445 new 3D models (Rodin Gen-2.5, Tripo P2, Tripo V3.1) handle text/image prompt rules, omit smoothness/views, and resolve dual-mode pricing", () => {
+    seedModel3DCatalog();
+
+    // Prompt required when 0 images; forbidden/optional when image attached
+    const tvSpec = getCiyuanModel("Tripo-V3.1")?.model3d;
+    assert.equal(isModel3DPromptOptional("Tripo-V3.1", tvSpec, 0), false);
+    assert.equal(isModel3DPromptOptional("Tripo-V3.1", tvSpec, 1), true);
+    assert.equal(normalizeModel3DSmoothness("smooth", tvSpec), "");
+
+    assert.throws(
+        () => buildModel3DGeneratePayload({ model: "Tripo-P2", images: [], prompt: "   " }),
+        /请先输入描述提示词/,
+    );
+
+    const textPayload = buildModel3DGeneratePayload({
+        model: "Tripo-V3.1",
+        images: [],
+        prompt: "lowpoly crystal dragon",
+        quality: "low",
+        smoothness: "smooth",
+        texture: "standard",
+        views: [],
+    });
+    assert.deepEqual(textPayload, {
+        model: "Tripo-V3.1",
+        prompt: "lowpoly crystal dragon",
+        params: {
+            images: [],
+            quality: "low",
+            texture: "standard",
+            output_format: "glb",
+        },
+    });
+
+    const imagePayload = buildModel3DGeneratePayload({
+        model: "Hyper-Rodin-Gen-2.5",
+        images: ["https://cdn.example/chair.png"],
+        prompt: "should not send",
+        quality: "medium",
+        smoothness: "micro",
+        texture: "standard",
+        views: ["front"],
+    });
+    assert.deepEqual(imagePayload, {
+        model: "Hyper-Rodin-Gen-2.5",
+        params: {
+            images: ["https://cdn.example/chair.png"],
+            quality: "medium",
+            texture: "standard",
+            output_format: "glb",
+        },
+    });
+
+    const tvPricing = {
+        model_name: "Tripo-V3.1",
+        quota_type: 1,
+        billing_mode: "tiered_expr",
+        billing_expr: 'tier("base", u("requests") * (u("has_image") == true ? (u("quality") == "high" ? 2.84 : u("quality") == "low" ? 1.4 : 2.12) : (u("quality") == "high" ? 2.12 : u("quality") == "low" ? 0.72 : 1.4)))',
+        enable_groups: ["default"],
+    };
+    const tvEntry = getCiyuanModel("Tripo-V3.1");
+    assert.equal(resolveModelPrice(tvPricing, { capability: "model3d", quality: "low", hasImage: false, spec: tvEntry })?.totalPrice, 0.72);
+    assert.equal(resolveModelPrice(tvPricing, { capability: "model3d", quality: "high", hasImage: true, spec: tvEntry })?.totalPrice, 2.84);
+});
+
+test("setCiyuanCatalog normalizes PG strict 3D canvas_config for Rodin Gen-2.5, Tripo P2, and Tripo V3.1", () => {
+    try {
+        setCiyuanCatalog([
+            {
+                id: "Hyper-Rodin-Gen-2.5",
+                capability: "model3d",
+                model3d: {
+                    min_images: 1,
+                    max_images: 1,
+                    qualities: ["low", "medium"],
+                    default_quality: "medium",
+                    textures: ["none", "standard"],
+                    default_texture: "standard",
+                    formats: ["glb"],
+                },
+            },
+            {
+                id: "Tripo-P2",
+                capability: "model3d",
+                model3d: {
+                    min_images: 1,
+                    max_images: 1,
+                    qualities: ["low", "medium"],
+                    default_quality: "medium",
+                    textures: ["none", "standard", "detailed"],
+                    default_texture: "standard",
+                    formats: ["glb"],
+                },
+            },
+            {
+                id: "Tripo-V3.1",
+                capability: "model3d",
+                model3d: {
+                    min_images: 1,
+                    max_images: 1,
+                    qualities: ["low", "medium", "high"],
+                    default_quality: "medium",
+                    textures: ["none", "standard", "detailed"],
+                    default_texture: "standard",
+                    formats: ["glb"],
+                },
+            },
+        ]);
+        for (const id of ["Hyper-Rodin-Gen-2.5", "Tripo-P2", "Tripo-V3.1"]) {
+            const spec = getCiyuanModel(id)?.model3d;
+            assert.equal(spec?.min_images, 0);
+            assert.equal(spec?.max_images, 1);
+            assert.equal(spec?.supports_text, true);
+            assert.equal(spec?.max_prompt, 1024);
+        }
+    } finally {
+        seedModel3DCatalog();
     }
 });
