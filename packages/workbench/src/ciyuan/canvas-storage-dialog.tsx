@@ -27,7 +27,11 @@ import {
 import { createBrowserLegacySource, exportV020LegacyZip } from "./migrate-v020";
 import { useCiyuanStore } from "./store";
 
-const RETENTION_OPTIONS = [1, 3, 7, 14, 30];
+export const RETENTION_OPTIONS = [1, 2];
+
+export function clampRetentionDays(days?: number) {
+    return Math.min(2, Math.max(1, Math.round(days || 2)));
+}
 
 export function CanvasStorageSettings({ signal, active = true }: { signal?: AbortSignal; active?: boolean }) {
     const setStorage = useCiyuanStore((state) => state.setStorage);
@@ -153,7 +157,7 @@ export function CanvasStorageSettings({ signal, active = true }: { signal?: Abor
             <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-muted-foreground">保留天数</span>
                 <Select
-                    value={String(storage?.retention_days || 7)}
+                    value={String(clampRetentionDays(storage?.retention_days))}
                     disabled={busy}
                     onValueChange={(value) => void changeRetention(Number(value))}
                 >
@@ -168,7 +172,7 @@ export function CanvasStorageSettings({ signal, active = true }: { signal?: Abor
                         ))}
                     </SelectContent>
                 </Select>
-                <span className="text-xs leading-5 text-muted-foreground">到期前可在下方查看剩余天数，最长 30 天。</span>
+                <span className="text-xs leading-5 text-muted-foreground">到期前可在下方查看剩余天数，最长 2 天。</span>
                 <AlertDialog>
                     <AlertDialogTrigger asChild>
                         <Button type="button" size="xs" variant="destructive" disabled={busy}>
