@@ -10,6 +10,7 @@ export type BackupData = {
     imageLogs: BackupLog[];
     videoLogs: BackupLog[];
     audioLogs: BackupLog[];
+    model3dLogs: BackupLog[];
 };
 export type MediaReference = (url: string, storageKey: string, fallback: string) => string;
 
@@ -107,7 +108,9 @@ export function projectBackupData(
         const url = media(text(item[key]), text(item.storageKey), text(item.serverUrl) || text(item.url) || text(item.dataUrl));
         const storageKey = storedKeys?.get(url);
         const sanitized = {
-            ...fields(item, "id name title type prompt text width height durationMs naturalWidth naturalHeight bytes mimeType"),
+            ...fields(item, "id name title type prompt text durationMs naturalWidth naturalHeight bytes mimeType"),
+            ...(typeof item.width === "number" && Number.isFinite(item.width) && item.width >= 0 ? { width: Math.min(MAX_DIMENSION, item.width) } : {}),
+            ...(typeof item.height === "number" && Number.isFinite(item.height) && item.height >= 0 ? { height: Math.min(MAX_DIMENSION, item.height) } : {}),
             ...(item.status ? { status: item.status === "loading" ? "idle" : text(item.status) } : {}),
             ...(storageKey ? { storageKey } : {}),
             ...(!omitUrlIfStored || !storageKey ? { [key]: url } : {}),
@@ -237,23 +240,27 @@ export function projectBackupData(
         const rawImages = list(item.images).map((entry) => attachment(entry, "dataUrl", isRestore));
         const rawVideo = item.video ? attachment(item.video, "url", isRestore) : undefined;
         const rawAudio = item.audio ? attachment(item.audio, "url", isRestore) : undefined;
+        const rawModel3D = item.model3d ? attachment(item.model3d, "url", isRestore) : undefined;
         return {
             id: text(item.id),
             createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) && item.createdAt >= 0 ? Math.floor(item.createdAt) : 0,
             ...fields(item, "title prompt time durationMs successCount failCount imageCount size quality resolution seconds"),
+            ...(Array.isArray(item.views) ? { views: item.views.filter((view): view is string => typeof view === "string").slice(0, 6) } : {}),
             model: model(item.model),
             config: {
-                ...fields(config, "quality size count vquality videoSeconds videoGenerateAudio videoWatermark videoMode audioVoice audioFormat audioSpeed"),
+                ...fields(config, "quality size count vquality videoSeconds videoGenerateAudio videoWatermark videoMode audioVoice audioFormat audioSpeed model3dQuality model3dSmoothness model3dTexture model3dFormat"),
                 model: model(config.model),
                 imageModel: model(config.imageModel),
                 videoModel: model(config.videoModel),
                 audioModel: model(config.audioModel),
+                model3dModel: model(config.model3dModel),
             },
-            status: item.status === "success" || (!item.status && (list(item.images).length || item.video || item.audio)) ? "success" : "failed",
+            status: item.status === "success" || (!item.status && (list(item.images).length || item.video || item.audio || item.model3d)) ? "success" : "failed",
             references: rawRefs,
             images: rawImages,
             ...(rawVideo ? { video: rawVideo } : {}),
             ...(rawAudio ? { audio: rawAudio } : {}),
+            ...(rawModel3D ? { model3d: rawModel3D } : {}),
         };
     };
     const data = row(input);
@@ -269,5 +276,6 @@ export function projectBackupData(
         imageLogs: completedLogs(data.imageLogs),
         videoLogs: completedLogs(data.videoLogs),
         audioLogs: completedLogs(data.audioLogs),
+        model3dLogs: completedLogs(data.model3dLogs),
     };
 }

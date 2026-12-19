@@ -57,6 +57,7 @@ initializeStorage({
     imageRecords: createMemoryCollection(),
     videoRecords: createMemoryCollection(),
     audioRecords: createMemoryCollection(),
+    model3dRecords: createMemoryCollection(),
     agentRecords: createMemoryCollection(),
     chats: createMemoryCollection(),
     pluginData: () => createMemoryCollection(),
@@ -92,6 +93,7 @@ function harness({ onCloudPut, onFlush }: { onCloudPut?: (id: string) => Promise
     const imageRecords = createMemoryCollection();
     const videoRecords = createMemoryCollection();
     const audioRecords = createMemoryCollection();
+    const model3dRecords = createMemoryCollection();
     const preferences = createMemoryCollection();
 
     void images.map.set("image:local", localBytes);
@@ -238,6 +240,7 @@ function harness({ onCloudPut, onFlush }: { onCloudPut?: (id: string) => Promise
         imageRecords,
         videoRecords,
         audioRecords,
+        model3dRecords,
         pullProjects: async () => 0,
         syncProjectsNow: syncCanvasProjectsNow,
         getCloudRevision: getCanvasCloudRevision,
@@ -257,6 +260,7 @@ function harness({ onCloudPut, onFlush }: { onCloudPut?: (id: string) => Promise
         previews,
         media,
         imageRecords,
+        model3dRecords,
         preferences,
         uploaded,
         remoteReads,
@@ -560,4 +564,85 @@ test("version 2 legacy v0.20 backup is migrated through convertV020* converters 
     assert.deepEqual(restored.connections, []);
     assert.equal((await getCanvasCloudRevision(restored.id)), 1);
     assert.equal(fixture.assetState.assets.length, 1);
+});
+
+test("backs up and restores 3D generation records with .glb media bytes", async () => {
+    const fixture = harness();
+    const glbBytes = new Blob(["glTF-binary-payload"], { type: "model/gltf-binary" });
+    fixture.media.map.set("model3d:mesh1", glbBytes);
+    fixture.model3dRecords.map.set("m3d-1", {
+        id: "m3d-1",
+        createdAt: 20,
+        title: "3D 测试",
+        time: "10:05",
+        prompt: "robot",
+        model: "outside::approved",
+        references: [],
+        durationMs: 250,
+        size: "medium",
+        status: "success",
+        config: {
+            model: "outside::approved",
+            model3dModel: "outside::approved",
+            model3dQuality: "medium",
+            model3dSmoothness: "smooth",
+            model3dTexture: "standard",
+            model3dFormat: "glb",
+        },
+        model3d: {
+            id: "mesh-out-1",
+            storageKey: "model3d:mesh1",
+            width: 0,
+            height: 0,
+            bytes: glbBytes.size,
+            mimeType: "model/gltf-binary",
+            durationMs: 0,
+        },
+    });
+
+    const backupSummary = await backupToWebdav(emptyProfile);
+    assert.equal(backupSummary.model3dLogs, 1);
+
+    fixture.media.map.clear();
+    fixture.model3dRecords.map.clear();
+    fixture.images.map.clear();
+    fixture.imageRecords.map.clear();
+    fixture.assetState.assets = [];
+    fixture.canvasState.projects = [];
+
+    const restoreSummary = await restoreFromWebdav(emptyProfile);
+    assert.equal(restoreSummary.model3dLogs, 1);
+    const restoredLog = fixture.model3dRecords.map.get("m3d-1") as { model3d?: { storageKey?: string; mimeType?: string } } | undefined;
+    assert.ok(restoredLog?.model3d?.storageKey);
+    assert.equal(restoredLog?.model3d?.mimeType, "model/gltf-binary");
+    const restoredBlob = fixture.media.map.get(restoredLog!.model3d!.storageKey!) as Blob | undefined;
+    assert.ok(restoredBlob);
+    assert.equal(await restoredBlob!.text(), "glTF-binary-payload");
+});
+
+test("restore skips tombstoned projects without failing with cloudIncomplete", async () => {
+    const fixture = harness();
+    const tombstonedCopyId = `wd-copy-${"b".repeat(40)}`;
+    fixture.canvasState.projects = [{ ...fixture.canvasState.projects[0], id: tombstonedCopyId }];
+    await backupToWebdav(emptyProfile);
+
+    // 模拟在拉取检查后、应用恢复前，该副本项目被并发标记为墓碑；恢复必须跳过且不抛 cloudIncomplete。
+    fixture.canvasState.projects = [];
+    fixture.canvasState.deletedProjects = [];
+    fixture.images.map.clear();
+    fixture.imageRecords.map.clear();
+    fixture.assetState.assets = [];
+    const previousDownload = fixture.davApi.downloadWebdavFile;
+    let markedDeleted = false;
+    fixture.davApi.downloadWebdavFile = async (cfg, path, signal) => {
+        if (!markedDeleted && path.includes("/files/")) {
+            markedDeleted = true;
+            fixture.canvasState.deletedProjects = [{ id: tombstonedCopyId, deletedAt: savedAt }];
+        }
+        return previousDownload(cfg, path, signal);
+    };
+
+    const restoreSummary = await restoreFromWebdav(emptyProfile);
+    assert.equal(restoreSummary.projects, 0);
+    assert.equal(fixture.canvasState.projects.length, 0);
 });

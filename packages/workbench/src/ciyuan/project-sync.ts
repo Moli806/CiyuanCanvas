@@ -30,7 +30,9 @@ export type LegacyServerProject = {
     data: unknown;
 };
 
-type SyncStoreState = Pick<CanvasStore, "hydrated" | "projects" | "deletedProjects" | "projectDeletions" | "replaceProjects" | "subscribeSaves">;
+type SyncStoreState = Pick<CanvasStore, "hydrated" | "projects" | "deletedProjects" | "projectDeletions" | "replaceProjects" | "subscribeSaves"> & {
+    flush?: CanvasStore["flush"];
+};
 
 type SyncStoreApi = {
     getState: () => SyncStoreState;
@@ -333,14 +335,15 @@ export async function pullAndMergeCanvasProjects({ deletionsOnly = false, requir
 
     const before = store.getState();
     const tombstoned = new Set(before.deletedProjects.map((project) => project.id));
-    const localById = new Map(before.projects.map((project) => [project.id, project]));
     const fetched: Array<{ doc: ReturnType<typeof canvasDocumentSchema.parse>; revision: number }> = [];
 
     for (const meta of serverProjects) {
         if (signal.aborted) return 0;
         if (tombstoned.has(meta.id)) continue;
         const localCloud = cloudMeta.get(meta.id);
-        if (meta.revision && localCloud?.revision === meta.revision) {
+        // 版本号相同只有在本机确实有项目正文时才能跳过下载。正文缺失时必须重新拉取。
+        const localProject = before.projects.find(({ id }) => id === meta.id);
+        if (meta.revision && localCloud?.revision === meta.revision && localProject?.updatedAt === localCloud.updatedAt) {
             needsDownload.delete(meta.id);
             continue;
         }
@@ -375,9 +378,12 @@ export async function pullAndMergeCanvasProjects({ deletionsOnly = false, requir
         return 0;
     }
 
-    const skip = new Set(state.deletedProjects.map((project) => project.id));
-    const merged = [...state.projects];
+    // 拉取期间用户可能已经编辑了其他画布，必须从最新状态合并，不能使用请求开始时的快照。
+    const latestState = store.getState();
+    const skip = new Set(latestState.deletedProjects.map((project) => project.id));
+    const merged = [...latestState.projects];
     const indexById = new Map(merged.map((project, index) => [project.id, index]));
+    const appliedRemoteIds = new Set<string>();
     let changed = 0;
 
     for (const { doc, revision: remoteRevision } of fetched) {
@@ -385,7 +391,7 @@ export async function pullAndMergeCanvasProjects({ deletionsOnly = false, requir
         const index = indexById.get(doc.id);
         if (index === undefined) {
             indexById.set(doc.id, merged.length);
-            merged.push(hydrateProjectFromDocument(doc, localById.get(doc.id)));
+            merged.push(hydrateProjectFromDocument(doc, undefined));
         } else {
             const local = merged[index];
             const localCloud = cloudMeta.get(doc.id);
@@ -397,25 +403,33 @@ export async function pullAndMergeCanvasProjects({ deletionsOnly = false, requir
                 needsDownload.delete(doc.id);
                 continue;
             }
-            const localChanged = localCloud
+            const localChanged = local.updatedAt !== doc.updatedAt && (localCloud
                 ? local.updatedAt !== localCloud.updatedAt
-                : Date.parse(local.updatedAt) > Date.parse(doc.updatedAt);
+                : Date.parse(local.updatedAt) > Date.parse(doc.updatedAt));
             if (localChanged && local.updatedAt !== doc.updatedAt) {
                 merged.push({ ...local, id: nanoid(), title: `${local.title}（冲突副本）` });
             }
             merged[index] = hydrateProjectFromDocument(doc, local);
         }
         needsDownload.delete(doc.id);
+        appliedRemoteIds.add(doc.id);
         changed += 1;
-        syncedUpdatedAt.set(doc.id, doc.updatedAt);
-        cloudMeta.set(doc.id, { revision: remoteRevision, updatedAt: doc.updatedAt });
-        metaDirty = true;
     }
 
-    if (metaDirty) await persistCloudMeta();
     if (changed > 0) {
-        store.getState().replaceProjects(merged, state.deletedProjects);
+        store.getState().replaceProjects(merged, latestState.deletedProjects);
+        // 版本信息必须在正文成功落到本地后再持久化，否则重启会跳过正文下载并把旧内容上传回云端。
+        await store.getState().flush?.();
+        if (signal.aborted) return 0;
+        for (const { doc, revision } of fetched) {
+            if (!appliedRemoteIds.has(doc.id) || skip.has(doc.id) || confirmedDeletes.has(doc.id)) continue;
+            needsDownload.delete(doc.id);
+            syncedUpdatedAt.set(doc.id, doc.updatedAt);
+            cloudMeta.set(doc.id, { revision, updatedAt: doc.updatedAt });
+            metaDirty = true;
+        }
     }
+    if (metaDirty) await persistCloudMeta();
 
     const latest = store.getState();
     const hasUnsyncedProjects = latest.projects.some(({ id, updatedAt }) => {

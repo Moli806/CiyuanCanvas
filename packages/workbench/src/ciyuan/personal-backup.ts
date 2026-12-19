@@ -23,6 +23,7 @@ export type BackupTransferSummary = {
     imageLogs: number;
     videoLogs: number;
     audioLogs: number;
+    model3dLogs: number;
     files: number;
     missingFiles: number;
 };
@@ -60,9 +61,9 @@ type Session = { ownerId: number; path: string; signal: AbortSignal; catalog: Se
 type Source = { url: string; storageKey: string; fallback: string };
 
 const ownerKey = "ciyuan-canvas-owner";
-const serverMedia = /^\/canvas-assets\/[a-f0-9]{32}\.(png|jpg|webp|gif|mp4|webm|mov|mp3|wav|m4a|ogg)$/;
+const serverMedia = /^\/canvas-assets\/[a-f0-9]{32}\.(png|jpg|webp|gif|mp4|webm|mov|mp3|wav|m4a|ogg|glb)$/;
 const taskArtifactPath = /^\/v1\/tasks\/[^/]+\/artifacts\/[^/]+\/content$/;
-const localKey = /^(image|video|audio|file|video-reference|audio-reference):[\w-]+$/;
+const localKey = /^(image|video|audio|model3d|file|video-reference|audio-reference):[\w-]+$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const presetPaths = new Set<string>(Object.values(PRESET_ASSETS).map(({ url }) => url));
 const mimeExtensions: Record<string, string> = {
@@ -80,6 +81,7 @@ const mimeExtensions: Record<string, string> = {
     "audio/mp4": "m4a",
     "audio/x-m4a": "m4a",
     "audio/ogg": "ogg",
+    "model/gltf-binary": "glb",
 };
 
 const stageLabels = {
@@ -134,6 +136,7 @@ export type PersonalBackupContextOverride = {
     imageRecords?: Pick<StorageCollection, "getItem" | "setItem" | "iterate">;
     videoRecords?: Pick<StorageCollection, "getItem" | "setItem" | "iterate">;
     audioRecords?: Pick<StorageCollection, "getItem" | "setItem" | "iterate">;
+    model3dRecords?: Pick<StorageCollection, "getItem" | "setItem" | "iterate">;
     pullProjects?: (options?: { requireComplete?: boolean }) => Promise<number>;
     syncProjectsNow?: (projects: CanvasProject[], deletedIds: string[]) => Promise<void>;
     getCloudRevision?: (id: string) => Promise<number | undefined>;
@@ -196,10 +199,11 @@ function resolveMediaCollection() {
     return contextOverride?.media ?? storage.media;
 }
 
-function resolveRecordCollection(kind: "image" | "video" | "audio") {
+function resolveRecordCollection(kind: "image" | "video" | "audio" | "model3d") {
     if (kind === "image") return contextOverride?.imageRecords ?? storage.imageRecords;
     if (kind === "video") return contextOverride?.videoRecords ?? storage.videoRecords;
-    return contextOverride?.audioRecords ?? storage.audioRecords;
+    if (kind === "audio") return contextOverride?.audioRecords ?? storage.audioRecords;
+    return contextOverride?.model3dRecords ?? storage.model3dRecords;
 }
 
 function resolveCiyuanStore(): BackupSessionProvider {
@@ -281,7 +285,7 @@ async function sourceBlob(source: Source, signal: AbortSignal) {
         if (blob?.size) break;
         const path = sitePath(candidate);
         const artifactTarget = siteTaskArtifactTarget(candidate);
-        const url = serverMedia.test(path) ? path : artifactTarget || (/^(data:(image|video|audio)\/|blob:)/i.test(candidate) ? candidate : "");
+        const url = serverMedia.test(path) ? path : artifactTarget || (/^(data:(image|video|audio|model)\/|blob:)/i.test(candidate) ? candidate : "");
         if (!url) continue;
         signal.throwIfAborted();
         const isServerFetch = serverMedia.test(path) || Boolean(artifactTarget);
@@ -299,14 +303,16 @@ async function sourceBlob(source: Source, signal: AbortSignal) {
         .map((path) => path.match(serverMedia)?.[1])
         .find(Boolean);
     const type = blob.type.toLowerCase().split(";")[0];
-    const mime = Object.hasOwn(mimeExtensions, type)
+    const inferredModel3D = source.storageKey.startsWith("model3d:") && (!type || type === "application/octet-stream") ? "model/gltf-binary" : undefined;
+    const mime = inferredModel3D || (Object.hasOwn(mimeExtensions, type)
         ? type
-        : (!type || type === "application/octet-stream") && Object.keys(mimeExtensions).find((key) => mimeExtensions[key] === extension);
+        : (!type || type === "application/octet-stream") && Object.keys(mimeExtensions).find((key) => mimeExtensions[key] === extension));
     return mime ? blob.slice(0, blob.size, mime) : null;
 }
 
-async function readAllLogs(kind: "image" | "video" | "audio"): Promise<BackupLog[]> {
+async function readAllLogs(kind: "image" | "video" | "audio" | "model3d"): Promise<BackupLog[]> {
     const store = resolveRecordCollection(kind);
+    if (!store) return [];
     const records: BackupLog[] = [];
     await store.iterate<BackupLog, void>((item) => {
         if (item?.id) records.push(item);
@@ -336,7 +342,7 @@ async function readManifest(config: WebdavProfile, session: Session): Promise<Ma
     if (!data || !manifest.files || typeof manifest.files !== "object" || Array.isArray(manifest.files)) {
         throw new Error(errorTexts.invalid);
     }
-    const lists = [data.projects, data.assets, data.imageLogs, data.videoLogs, ...(manifest.version === 3 ? [data.audioLogs] : [])];
+    const lists = [data.projects, data.assets, data.imageLogs, data.videoLogs, ...(manifest.version === 3 ? [data.audioLogs, data.model3dLogs ?? []] : [])];
     if (!lists.every(Array.isArray)) {
         throw new Error(errorTexts.invalid);
     }
@@ -422,6 +428,7 @@ function summarize(data: BackupData, files: number, missingFiles: number): Backu
         imageLogs: data.imageLogs.length,
         videoLogs: data.videoLogs.length,
         audioLogs: data.audioLogs.length,
+        model3dLogs: data.model3dLogs.length,
         files,
         missingFiles,
     };
@@ -440,12 +447,13 @@ export function backupToWebdav(config: WebdavProfile, onProgress?: Progress, sig
         session.check();
 
         const previous = await readManifest(config, session);
-        const [canvasStore, assetStore, storedImageLogs, storedVideoLogs, storedAudioLogs] = await Promise.all([
+        const [canvasStore, assetStore, storedImageLogs, storedVideoLogs, storedAudioLogs, storedModel3DLogs] = await Promise.all([
             resolveCanvasStore(),
             resolveAssetStore(),
             readAllLogs("image"),
             readAllLogs("video"),
             readAllLogs("audio"),
+            readAllLogs("model3d"),
         ]);
         session.check();
 
@@ -455,6 +463,7 @@ export function backupToWebdav(config: WebdavProfile, onProgress?: Progress, sig
             imageLogs: storedImageLogs,
             videoLogs: storedVideoLogs,
             audioLogs: storedAudioLogs,
+            model3dLogs: storedModel3DLogs,
         };
         const sources = new Map<string, string>();
         const slots: Source[] = [];
@@ -657,8 +666,9 @@ function ensureV2NodeDefaults(rawProject: Record<string, unknown>): Record<strin
     return { ...rawProject, nodes };
 }
 
-async function restoreLogEntries(kind: "image" | "video" | "audio", entries: BackupLog[], session: Session) {
+async function restoreLogEntries(kind: "image" | "video" | "audio" | "model3d", entries: BackupLog[], session: Session) {
     const store = resolveRecordCollection(kind);
+    if (!store) return 0;
     let added = 0;
     for (const log of entries) {
         if (await store.getItem(log.id)) continue;
@@ -706,20 +716,23 @@ export function restoreFromWebdav(config: WebdavProfile, onProgress?: Progress, 
         );
 
         const assetIds = new Set(assetStore.assets.map(({ id }) => id));
-        const [existingImageLogs, existingVideoLogs, existingAudioLogs] = await Promise.all([
+        const [existingImageLogs, existingVideoLogs, existingAudioLogs, existingModel3DLogs] = await Promise.all([
             readAllLogs("image"),
             readAllLogs("video"),
             readAllLogs("audio"),
+            readAllLogs("model3d"),
         ]);
         const savedImageIds = new Set(existingImageLogs.map(({ id }) => id));
         const savedVideoIds = new Set(existingVideoLogs.map(({ id }) => id));
         const savedAudioIds = new Set(existingAudioLogs.map(({ id }) => id));
+        const savedModel3DIds = new Set(existingModel3DLogs.map(({ id }) => id));
 
         const pendingProjects = copiedProjects.filter((item) => !liveIds.has(String(item.id)));
         const pendingAssets = (manifest.data.assets as Array<Record<string, unknown>>).filter((item) => !assetIds.has(String(item.id)));
         const pendingImageLogs = manifest.data.imageLogs.filter(({ id }) => !savedImageIds.has(id));
         const pendingVideoLogs = manifest.data.videoLogs.filter(({ id }) => !savedVideoIds.has(id));
-        const pendingAudioLogs = manifest.version === 3 ? manifest.data.audioLogs.filter(({ id }) => !savedAudioIds.has(id)) : [];
+        const pendingAudioLogs = manifest.version === 3 ? (manifest.data.audioLogs ?? []).filter(({ id }) => !savedAudioIds.has(id)) : [];
+        const pendingModel3DLogs = manifest.version === 3 ? (manifest.data.model3dLogs ?? []).filter(({ id }) => !savedModel3DIds.has(id)) : [];
 
         const hashes = new Set<string>();
         const skippedMediaHashes = new Set<string>();
@@ -729,6 +742,7 @@ export function restoreFromWebdav(config: WebdavProfile, onProgress?: Progress, 
             imageLogs: pendingImageLogs,
             videoLogs: pendingVideoLogs,
             audioLogs: pendingAudioLogs,
+            model3dLogs: pendingModel3DLogs,
         };
 
         let cleanedV3: BackupData | undefined;
@@ -781,7 +795,7 @@ export function restoreFromWebdav(config: WebdavProfile, onProgress?: Progress, 
                 continue;
             }
             session.check();
-            const kind = record.mime.split("/")[0];
+            const kind = record.mime === "model/gltf-binary" ? "model3d" : record.mime.split("/")[0];
             const key = `${kind}:wd-${hash}`;
             await writeBlobToStorage(key, typedBlob, makeThumbnail);
             storedKeys.set(path, key);
@@ -796,6 +810,7 @@ export function restoreFromWebdav(config: WebdavProfile, onProgress?: Progress, 
         let restoredImageLogs: BackupLog[] = [];
         let restoredVideoLogs: BackupLog[] = [];
         let restoredAudioLogs: BackupLog[] = [];
+        let restoredModel3DLogs: BackupLog[] = [];
 
         if (manifest.version === 3 && cleanedV3) {
             const finalized = projectBackupData(
@@ -840,6 +855,14 @@ export function restoreFromWebdav(config: WebdavProfile, onProgress?: Progress, 
                 }))
                 .map((log) => parseRecord<BackupLog>(generationRecordSchemas.audio, log))
                 .filter((item): item is BackupLog => Boolean(item));
+            restoredModel3DLogs = finalized.model3dLogs
+                .map((log) => ({
+                    ...log,
+                    references: Array.isArray(log.references) ? log.references.filter((r) => hasRefMedia(r as Record<string, unknown>)) : [],
+                    ...(log.model3d && !hasRefMedia(log.model3d as Record<string, unknown>) ? { model3d: undefined } : {}),
+                }))
+                .map((log) => parseRecord<BackupLog>(generationRecordSchemas.model3d, log))
+                .filter((item): item is BackupLog => Boolean(item));
         } else {
             const hydratedBundle = replaceV2MediaRefs(pendingBundle, urls, storedKeys) as {
                 projects: Array<Record<string, unknown>>;
@@ -878,8 +901,10 @@ export function restoreFromWebdav(config: WebdavProfile, onProgress?: Progress, 
 
         session.check();
         const latestCanvas = await resolveCanvasStore();
-        const existingProjectIds = new Set([...latestCanvas.projects, ...latestCanvas.deletedProjects].map(({ id }) => id));
-        const projectsToAdd = restoredProjects.filter(({ id }) => !existingProjectIds.has(id) && existingProjectIds.add(id));
+        const existingProjectIds = new Set(latestCanvas.projects.map(({ id }) => id));
+        const deletedProjectIds = new Set(latestCanvas.deletedProjects.map(({ id }) => id));
+        const projectsToAdd = restoredProjects.filter(({ id }) => !existingProjectIds.has(id) && !deletedProjectIds.has(id) && existingProjectIds.add(id));
+        const restoredProjectIds = restoredProjects.filter(({ id }) => !deletedProjectIds.has(id)).map(({ id }) => id);
 
         const latestAssetStore = await resolveAssetStore();
         const existingAssetIds = new Set(latestAssetStore.assets.map(({ id }) => id));
@@ -888,6 +913,7 @@ export function restoreFromWebdav(config: WebdavProfile, onProgress?: Progress, 
         const importedImages = await restoreLogEntries("image", restoredImageLogs, session);
         const importedVideos = await restoreLogEntries("video", restoredVideoLogs, session);
         const importedAudios = await restoreLogEntries("audio", restoredAudioLogs, session);
+        const importedModel3Ds = await restoreLogEntries("model3d", restoredModel3DLogs, session);
         session.check();
 
         if (assetsToAdd.length) {
@@ -896,7 +922,7 @@ export function restoreFromWebdav(config: WebdavProfile, onProgress?: Progress, 
         }
         session.check();
 
-        if (projectsToAdd.length) {
+        if (projectsToAdd.length || restoredProjectIds.length) {
             const currentCanvas = await resolveCanvasStore();
             if (currentCanvas.loadError || Object.keys(currentCanvas.projectDeletions).length > 0) {
                 throw new Error(errorTexts.storeBusy);
@@ -907,8 +933,8 @@ export function restoreFromWebdav(config: WebdavProfile, onProgress?: Progress, 
             const afterFlush = await resolveCanvasStore();
             await syncNow(afterFlush.projects, afterFlush.deletedProjects.map(({ id }) => id));
             session.check();
-            for (const project of projectsToAdd) {
-                const revision = await getRevision(project.id);
+            for (const projectId of restoredProjectIds) {
+                const revision = await getRevision(projectId);
                 if (!revision || revision <= 0) {
                     throw new Error(errorTexts.cloudIncomplete);
                 }
@@ -922,6 +948,7 @@ export function restoreFromWebdav(config: WebdavProfile, onProgress?: Progress, 
             imageLogs: importedImages,
             videoLogs: importedVideos,
             audioLogs: importedAudios,
+            model3dLogs: importedModel3Ds,
             files: urls.size,
             missingFiles: (manifest.missingFiles || 0) + skippedMediaHashes.size,
         };

@@ -350,3 +350,90 @@ test("resetCanvasSyncState aborts queued sync and stops further network calls", 
 
     assert.equal(calls, 0);
 });
+
+test("pullAndMergeCanvasProjects does not persist cloudMeta when aborted during flush", async () => {
+    let flushStarted!: () => void;
+    let releaseFlush!: () => void;
+    const onFlushStarted = new Promise<void>((res) => { flushStarted = res; });
+    const waitFlush = new Promise<void>((res) => { releaseFlush = res; });
+
+    store = createFakeStore([], []);
+    const baseGetState = store.getState;
+    store.getState = () => ({
+        ...baseGetState(),
+        async flush() {
+            flushStarted();
+            await waitFlush;
+        },
+    });
+    bindCanvasSyncContext({ store, preferences: prefs });
+
+    installFetchMock(async (url) => {
+        if (url === "/api/canvas/projects") {
+            return new Response(
+                JSON.stringify({
+                    success: true,
+                    data: { projects: [{ id: "p-abort", title: "远端", bytes: 10, created_at: 1, updated_at: 2, revision: 3 }] },
+                }),
+                { status: 200 },
+            );
+        }
+        if (url === "/api/canvas/projects/p-abort") {
+            return new Response(
+                JSON.stringify({
+                    success: true,
+                    data: { id: "p-abort", title: "远端", revision: 3, data: makeDoc("p-abort", "远端", "2026-12-01T02:00:00.000Z") },
+                }),
+                { status: 200 },
+            );
+        }
+        return new Response("not found", { status: 404 });
+    });
+
+    const pullPromise = pullAndMergeCanvasProjects();
+    await onFlushStarted;
+    resetCanvasSyncState();
+    releaseFlush();
+
+    const changed = await pullPromise;
+    assert.equal(changed, 0);
+    assert.equal(await prefs.getItem("ciyuan-cloud-sync"), null);
+});
+
+test("pullAndMergeCanvasProjects re-downloads body when cloudMeta matches but local project body is missing", async () => {
+    store = createFakeStore([], []);
+    bindCanvasSyncContext({ store, preferences: prefs });
+    await prefs.setItem("ciyuan-cloud-sync", {
+        "p-missing": { revision: 2, updatedAt: "2026-12-01T02:00:00.000Z" },
+    });
+
+    let detailReads = 0;
+    installFetchMock(async (url) => {
+        if (url === "/api/canvas/projects") {
+            return new Response(
+                JSON.stringify({
+                    success: true,
+                    data: { projects: [{ id: "p-missing", title: "缺失正文", bytes: 10, created_at: 1, updated_at: 2, revision: 2 }] },
+                }),
+                { status: 200 },
+            );
+        }
+        if (url === "/api/canvas/projects/p-missing") {
+            detailReads += 1;
+            return new Response(
+                JSON.stringify({
+                    success: true,
+                    data: { id: "p-missing", title: "缺失正文", revision: 2, data: makeDoc("p-missing", "缺失正文", "2026-12-01T02:00:00.000Z") },
+                }),
+                { status: 200 },
+            );
+        }
+        return new Response("not found", { status: 404 });
+    });
+
+    const changed = await pullAndMergeCanvasProjects();
+    assert.equal(changed, 1);
+    assert.equal(detailReads, 1);
+    assert.equal(store.getState().projects.length, 1);
+    assert.equal(store.getState().projects[0].id, "p-missing");
+});

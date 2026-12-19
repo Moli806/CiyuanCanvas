@@ -78,7 +78,7 @@ function PersonalWebdavForm({ owner, signal }: { owner: number; signal: AbortSig
                     combinedSignal,
                 );
                 profile.lastSyncedAt = result.syncedAt;
-                const records = result.imageLogs + result.videoLogs + result.audioLogs;
+                const records = result.imageLogs + result.videoLogs + result.audioLogs + result.model3dLogs;
                 resultText = `${action === "backup" ? "备份完成" : "恢复完成"}，${result.projects} 个画布、${result.assets} 个资产、${records} 条生成记录，${result.files} 个媒体文件。`;
                 if (result.missingFiles) resultText += ` ${result.missingFiles} 个媒体文件未能随备份传输。`;
             }
