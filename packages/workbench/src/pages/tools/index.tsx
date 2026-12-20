@@ -49,10 +49,10 @@ const IMAGE_TOOLS: ModelToolItem[] = [
         description: "即梦最新高质感图像模型，中文语义与人像表现优异",
     },
     {
-        modelId: "banana-2.1",
-        title: "banana-2.1",
+        modelId: "banana-3",
+        title: "banana-3",
         mode: "image",
-        description: "支持多图参考融合与 4K 超高分辨率原图直出",
+        description: "支持多图参考融合与 2K/4K/8K 超高分辨率原图直出",
     },
 ];
 

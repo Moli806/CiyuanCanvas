@@ -1,7 +1,7 @@
 import { AlertTriangle, BookOpen, Film, FolderPlus, LoaderCircle, Music, Plus, Send, SlidersHorizontal, Sparkles, Square, X } from "lucide-react";
-import { useId, useMemo, useRef, type ReactNode } from "react";
-import { motion } from "motion/react";
-
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { ClickSpark, MOTION_TAB_SPRING } from "@workbench/components/ui/react-bits";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin-sdk/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
@@ -141,6 +141,7 @@ export function CreateComposer({
     const audioInput = useRef<HTMLInputElement>(null);
     // 输入框会在空白页和底部之间换位，按实例区分滑动指示条，避免跨位置飞入。
     const typeIndicatorId = useId();
+    const [hoveredType, setHoveredType] = useState<CreateMode | null>(null);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     const pricingMap = useCiyuanStore((state) => state.pricing);
@@ -619,27 +620,46 @@ export function CreateComposer({
                 ) : null}
                 <div className="mt-2 flex items-center gap-1.5 sm:flex-wrap sm:gap-2">
                     <Select value={type} onValueChange={(value) => onTypeChange(value as CreateMode)}>
-                        <SelectTrigger size="sm" aria-label="创作类型" className="shrink-0 rounded-full sm:hidden"><SelectValue /></SelectTrigger>
+                        <SelectTrigger size="sm" aria-label="创作类型" className="shrink-0 rounded-lg sm:hidden"><SelectValue /></SelectTrigger>
                         <SelectContent>{visibleCreateTypes.map(([value, , short]) => <SelectItem key={value} value={value}>{short}</SelectItem>)}</SelectContent>
                     </Select>
-                    <div className="relative hidden shrink-0 sm:flex items-center rounded-full border bg-muted/60 p-0.5" role="tablist" aria-label="创作类型">
-                        {visibleCreateTypes.map(([value, label]) => (
-                            <button
-                                key={value}
-                                type="button"
-                                role="tab"
-                                aria-selected={type === value}
-                                className={cn(
-                                    "relative h-7 rounded-full px-3 text-sm transition-colors",
-                                    type === value ? "text-foreground" : "text-muted-foreground hover:text-foreground",
-                                )}
-                                onClick={() => onTypeChange(value)}
-                            >
-                                {type === value ? <motion.span layoutId={typeIndicatorId} className="absolute inset-0 rounded-full bg-background shadow-sm dark:bg-input/80" transition={{ type: "spring", stiffness: 500, damping: 34 }} /> : null}
-                                <span className="relative">{label}</span>
-                            </button>
-                        ))}
-                    </div>
+                    <LayoutGroup id={`create-type-${typeIndicatorId}`}>
+                        <div className="relative hidden shrink-0 sm:flex items-center rounded-[10px] border bg-muted/60 p-0.5" role="tablist" aria-label="创作类型" onMouseLeave={() => setHoveredType(null)}>
+                            {visibleCreateTypes.map(([value, label]) => {
+                                const active = type === value;
+                                return (
+                                    <button
+                                        key={value}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={active}
+                                        className={cn(
+                                            "relative h-7 rounded-[7px] px-3 text-sm transition-colors duration-150",
+                                            active ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+                                        )}
+                                        onMouseEnter={() => setHoveredType(value)}
+                                        onClick={() => onTypeChange(value)}
+                                    >
+                                        <AnimatePresence>
+                                            {hoveredType === value && !active ? (
+                                                <motion.span
+                                                    layoutId={`hover-${typeIndicatorId}`}
+                                                    initial={{ opacity: 0 }}
+                                                    animate={{ opacity: 1 }}
+                                                    exit={{ opacity: 0 }}
+                                                    transition={{ layout: MOTION_TAB_SPRING, opacity: { duration: 0.14 } }}
+                                                    aria-hidden="true"
+                                                    className="pointer-events-none absolute inset-0 rounded-[7px] bg-foreground/[0.06]"
+                                                />
+                                            ) : null}
+                                        </AnimatePresence>
+                                        {active ? <motion.span layoutId={typeIndicatorId} className="pointer-events-none absolute inset-0 rounded-[7px] bg-background shadow-sm dark:bg-input/80" transition={MOTION_TAB_SPRING} /> : null}
+                                        <span className="relative z-10">{label}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </LayoutGroup>
                     <CiyuanModelPicker
                         config={config}
                         value={activeModelValue}
@@ -652,7 +672,7 @@ export function CreateComposer({
                     />
                     {type === "agent" ? <CreateAgentSettings /> : <Popover>
                         <PopoverTrigger asChild>
-                            <Button type="button" variant="outline" aria-label="生成参数" className="h-8 shrink-0 rounded-full px-2.5 font-normal sm:px-3">
+                            <Button type="button" variant="outline" aria-label="生成参数" className="h-8 shrink-0 rounded-lg px-2.5 font-normal sm:px-3">
                                 <SlidersHorizontal data-icon="inline-start" />
                                 <span className="hidden truncate sm:inline">{summary}</span>
                             </Button>
@@ -673,10 +693,12 @@ export function CreateComposer({
                         {hidePrompt ? null : <ComposerTool label="提示词库" icon={<BookOpen className="size-4" />} onClick={onOpenPrompts} />}
                         <ComposerTool label="我的资产" icon={<FolderPlus className="size-4" />} onClick={onOpenAssets} />
                     </TooltipProvider>
-                    <Button type="button" size="icon" className="ml-auto shrink-0 rounded-full" disabled={running ? !onStop : disabled} aria-busy={running} onClick={running && onStop ? onStop : onGenerate}>
-                        {running && onStop ? <Square className="size-4 fill-current" /> : running ? <LoaderCircle className="animate-spin" /> : <Send />}
-                        <span className="sr-only">{running && onStop ? "停止" : "生成"}</span>
-                    </Button>
+                    <ClickSpark className="ml-auto shrink-0">
+                        <Button type="button" size="icon" className="shrink-0 rounded-full" disabled={running ? !onStop : disabled} aria-busy={running} onClick={running && onStop ? onStop : onGenerate}>
+                            {running && onStop ? <Square className="size-4 fill-current" /> : running ? <LoaderCircle className="animate-spin" /> : <Send />}
+                            <span className="sr-only">{running && onStop ? "停止" : "生成"}</span>
+                        </Button>
+                    </ClickSpark>
                 </div>
             </div>
             <input

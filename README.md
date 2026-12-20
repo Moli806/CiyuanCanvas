@@ -1,6 +1,6 @@
 # 词元画布（infinite-canvas 托管版）
 
-这是 `basketikun/infinite-canvas` 的托管分支，作为词元API 的 `/canvas/` 子页面运行。生产入口 <https://ciyuanweb.cn/canvas/>，部署版本以 CiyuanAPI-ops 的 `OPS-CHANGELOG.md` S06 与 Server Atlas 为准。源码仓库 `Moli806/CiyuanCanvas`，默认分支 `ciyuan`。上游基线：v1.0.0，commit `d916904c13664d4492c85a2c28f3b4f137187d16`，MIT License，原始 `LICENSE` 保留在本目录。
+这是 `basketikun/infinite-canvas` 的托管分支，作为词元API 的 `/canvas/` 子页面运行。生产入口 <https://ciyuanweb.cn/canvas/>，部署版本以 CiyuanAPI-ops 的 `OPS-CHANGELOG.md` S06 与 Server Atlas 为准。源码仓库 `Moli806/CiyuanCanvas`，默认分支 `ciyuan`。上游基线：v1.1.0，commit `8f53e3604398534558bf799d9eeb67c7b6e80e0e`，MIT License，原始 `LICENSE` 保留在本目录。
 
 ## 当前边界
 
@@ -9,7 +9,7 @@
 - 画布不在用户 API 密钥里创建 Key：登录会话换取的短期 Bearer 由服务端 `SessionOrTokenAuth` 转成不落库、仅限画布模型的临时令牌，费用照常从用户钱包或订阅扣除。历史上自动创建的「词元画布（自动）」Key 会在下次加载画布时软删除。
 - 图片、视频与读图文本模型清单完全由主站 `/api/canvas/bootstrap` 与 `/api/pricing` 动态驱动（不硬编码模型表与单价），参数表单按 `CanvasImageSpec` / `CanvasVideoSpec` 实时校验，完整目录与计费契约见父仓库 `CUSTOMIZATIONS.md` C40。
 - 插件体系接入主站画布插件库（`CUSTOMIZATIONS.md` C96）：管理员可在设置中从插件市场、下载源或手动上传 `.tgz` 安装包并全局启停（由浏览器拉取后上传主站）；普通用户隐藏安装/下载源/卸载入口，仅可为本人开关已启用插件。外部 Agent/MCP、模型脚本、自定义渠道及自定义提示词源保持关闭。
-- 参考图 > 1.5 MB 自动压缩至最长边 `2048px`（含透明通道转 PNG，否则 JPEG q85）；工作台与节点生成结果原字节镜像到服务器 `/canvas-assets/`（每用户 1 GiB 配额，保留期默认 7 天、可设 1–30 天，项目引用免于保留期删除）。视频创作台 `/video` 与生图工作台 `/image` 重定向至 `/create?mode=video|image`，并在「生成可选项」保留音频参数配置与「个人网盘备份」（HTTPS WebDAV v3，兼容 v2 备份恢复）。
+- 参考图 > 1.5 MB 自动压缩至最长边 `2048px`（含透明通道转 PNG，否则 JPEG q85）；工作台与节点生成结果原字节镜像到服务器 `/canvas-assets/`（每用户 1 GiB 配额，保留期默认 2 天、可设 1–2 天，项目引用免于保留期删除）。视频创作台 `/video` 与生图工作台 `/image` 重定向至 `/create?mode=video|image`，并在「生成可选项」保留音频参数配置与「个人网盘备份」（HTTPS WebDAV v3，兼容 v2 备份恢复）。
 - 浏览器端按账户 ID 隔离 IndexedDB（`infinite-canvas-v1:<userId>`）；首次登录同账号自动将 v0.20 旧库与云端旧版 `Config` 节点无损转换至 v1，旧库 `infinite-canvas` 原样保留并可在「存储与保留」导出旧版 ZIP 备份；云端旧项目在覆盖前由后端留存 `canvas_project_legacies`。
 - 内置官方预设工作流「🎬【官方预设】角色三视图到电影短片 · 一键出片」（`preset-rooftop-chase-v1`，v1 无 `Config` 节点 7 节点结构）：未删除时自动为登录用户初始化，在「我的画布」页置顶提供入口。未改动节点与参数时免扣费分阶段模拟生成（约 23 秒）；修改后提示确认并按拓扑顺序调用真实模型。演示成片 `packages/workbench/public/templates/rooftop-chase/final-video.mp4` 因体积限制由 `.gitignore` 忽略，随 `build:canvas` 打包至 `apps/web/dist/templates/rooftop-chase/final-video.mp4` 并部署到 `/srv/ciyuan-canvas/templates/rooftop-chase/final-video.mp4`。
 
@@ -26,7 +26,7 @@ npx -y pnpm@12.6.0 run build:canvas
 
 ---
 
-<!-- 以下为上游 infinite-canvas v1.0.0 原始 README -->
+<!-- 以下为上游 infinite-canvas v1.1.0 原始 README（已移除赞助商区块） -->
 
 <p align="center">
   <img src="packages/workbench/public/logo.svg" width="96" alt="infinite-canvas logo">
@@ -58,88 +58,6 @@ npx -y pnpm@12.6.0 run build:canvas
 > 项目目前处于开发阶段，不保证历史数据兼容。各种本地存储格式都可能直接调整，欢迎关注后续更新。
 >
 > 如果你需要稳定维护自己的分支，建议自行 fork 后独立开发。二次开发与 PR 请保留原作者信息和前端页面标识。
-
-## 赞助商
-
-<table>
-  <tr>
-    <td width="190" align="center">
-      <a href="https://kunrouai.com/?utm_source=infinite-canvas" target="_blank" rel="noopener noreferrer"><img src="assets/kunrouai.svg" width="163" alt="坤肉AI"></a>
-    </td>
-    <td>
-      <a href="https://kunrouai.com/?utm_source=infinite-canvas" target="_blank" rel="noopener noreferrer">坤肉AI</a> 是一站式 AI 视觉创作平台，集 AI 生图、视频生成、多人协作画布及 Agent/MCP 连接于一体，适合个人创作与团队协作，同时面向企业提供源码出售及私有化部署服务，欢迎企业咨询合作！另有 <a href="https://api.kunrouai.com/?utm_source=infinite-canvas" target="_blank" rel="noopener noreferrer">API 开放平台</a>，提供丰富的 AI 模型 API 接口，支持快速接入与集成，欢迎开发者及企业对接合作！
-    </td>
-  </tr>
-  <tr>
-    <td width="190" align="center">
-      <a href="https://go.apimart.ai/gh-infinite-canvas" target="_blank" rel="noopener noreferrer"><img src="assets/apimart.png" width="163" alt="APIMart"></a>
-    </td>
-    <td>
-      感谢 <strong><a href="https://go.apimart.ai/gh-infinite-canvas" target="_blank" rel="noopener noreferrer">APIMart</a></strong> 赞助了本项目！<strong><a href="https://go.apimart.ai/gh-infinite-canvas" target="_blank" rel="noopener noreferrer">APIMart</a></strong> 是专注 AI 图片/视频生成的低价 API 平台，GPT-Image-2 低至 <strong>$0.006/张</strong>，<strong>1 美元</strong>可出图 <strong>160+ 张</strong>。图片、视频一套异步 API 通吃，提交任务拿 ID、回调取结果，跑批万张不超时、换模型不改代码。按量付费、无月费，通过 <strong><a href="https://go.apimart.ai/gh-infinite-canvas" target="_blank" rel="noopener noreferrer">此注册链接</a></strong> 注册即可开用。
-    </td>
-  </tr>
-  <tr>
-    <td width="190" align="center">
-      <a href="https://www.atlascloud.ai/zh?utm_source=github&utm_medium=link&utm_campaign=infinite-canvas" target="_blank" rel="noopener noreferrer"><img src="assets/atlascloud.svg" width="163" alt="Atlas Cloud"></a>
-    </td>
-    <td>
-      <a href="https://www.atlascloud.ai/zh?utm_source=github&utm_medium=link&utm_campaign=infinite-canvas" target="_blank" rel="noopener noreferrer">Atlas Cloud</a> is a full-modal AI inference platform that gives developers a single AI API to access video generation, image generation, and LLM APIs. Instead of managing multiple vendor integrations, you connect once and get unified access to 300+ curated models across all modalities. Check out <a href="https://www.atlascloud.ai/console/coding-plan" target="_blank" rel="noopener noreferrer">Atlas Cloud's new coding plan promotion</a> for more budget-friendly API access.
-    </td>
-  </tr>
-  <tr>
-    <td width="190" align="center">
-      <a href="https://metaso.cn/minimax-h3/?s=inf" target="_blank" rel="noopener noreferrer"><img src="assets/metaso.jpg" width="163" alt="秘塔科技"></a>
-    </td>
-    <td>
-      <strong>MiniMax H3 视频生成 API｜秘塔科技</strong> 秘塔科技提供高性价比的 MiniMax H3 视频生成服务：<strong>768P 仅 0.09 元/秒，2K 仅 0.15 元/秒</strong>。支持原生 2K、音画同步，API 兼容 <strong>OpenAI 协议</strong>，同时支持 <strong>ComfyUI</strong>，无需自行部署 GPU。 🎁 通过 <a href="https://metaso.cn/minimax-h3/?s=inf" target="_blank" rel="noopener noreferrer">无限画布专属链接注册</a>，即可领取赠送额度及专属优惠。
-    </td>
-  </tr>
-  <tr>
-    <td width="190" align="center">
-      <a href="https://88api.ai/sign-up?aff=zbs9" target="_blank" rel="noopener noreferrer"><img src="assets/88api.png" height="80" alt="88API"></a>
-    </td>
-    <td>
-      <strong>88API｜无限画布 深度优化分支</strong>
-      让主流模型能力结合得更紧密，内置海量提示词、满参满血！
-      🎨&nbsp;支持 GPT-Image、Gemini、Grok 等图片模型；原生 124K 全部同价！
-      🎬&nbsp;支持 Seedance、H3、Kling、Wan、Grok、Veo、omni 等视频模型；
-      🎙️&nbsp;支持 Whisper、TTS、STT 等语音能力。
-      从文案、出图、改图，到视频生成与配音，一张画布串联完整创作链路。不只是模型聚合，更让不同模型在同一工作流中真正协同。👉&nbsp;立即体验 🎁&nbsp;通过 <a href="https://88api.ai/sign-up?aff=zbs9" target="_blank" rel="noopener noreferrer">无限画布专属链接注册</a>，即可赠送额度及专属优惠。
-    </td>
-  </tr>
-  <tr>
-    <td width="190" align="center">
-      <a href="https://www.infistar.cc/register?aff=4X3V9NA9&ref_source=link" target="_blank" rel="noopener noreferrer"><img src="assets/infistar.png" width="163" alt="Infistar.ai 无限星河"></a>
-    </td>
-    <td>
-      <strong>无限画布 × Infistar.ai 无限星河｜内置原生画布 · 全能多模态 API</strong> 💡 原生集成，即点即用： Infistar.ai 已原生上架无限画布！同时提供低至官方 1 折的稳定 API 中转服务，模型倍率与调用明细全程透明。 🎨 多模态生图/生视频： 完美适配 Seedance、FLUX、Midjourney、Sora、Runway、Luma、可灵（Kling）等顶级图片与视频大模型。 🧠 全系语言模型： 覆盖 OpenAI、Claude、Gemini、Grok、DeepSeek、Qwen、GLM 等国内外主流模型，兼容 OpenAI 标准接口。 ⚡ 动态调度： 多路供应保障高可用，拒绝断连。 🎁 专属福利： 通过 <a href="https://infistar.ai/register?aff=4X3V9NA9&ref_source=link" target="_blank" rel="noopener noreferrer">专属链接</a> 注册，立享赠送额度/专属折扣/首充权益！
-    </td>
-  </tr>
-  <tr>
-    <td width="190" align="center">
-      <a href="https://www.packyapi.com/register?aff=34VV" target="_blank" rel="noopener noreferrer"><img src="assets/packycode.png" width="163" alt="PackyCode"></a>
-    </td>
-    <td>
-      <strong>无限画布 × PackyCode｜稳定高效的 API 中转服务商</strong>
-      💡&nbsp;PackyCode 是一家稳定、高效的 API 中转服务商，提供 Claude Code、Codex、Gemini 等多种中转服务，让 AI 编程成为真正的生产力工具。
-      ⚡&nbsp;稳定高效： 具备自动故障转移、智能路由和无限并发等多种功能，保障调用稳定可靠。
-      🎁&nbsp;专属福利： 通过 <a href="https://www.packyapi.com/register?aff=34VV" target="_blank" rel="noopener noreferrer">专属链接</a> 注册，立即开始使用！
-    </td>
-  </tr>
-  <tr>
-    <td width="190" align="center">
-      <a href="https://heyroute.ai/basketikun" target="_blank" rel="noopener noreferrer"><img src="assets/heyroute.svg" width="163" alt="HeyRoute"></a>
-    </td>
-    <td>
-      <strong>无限画布 × HeyRoute｜全能多模态 API 服务商</strong>
-      💡&nbsp;HeyRoute 深度接入无限画布，将创意构思、图片生成、视频制作与内容开发融为一体，让每个灵感都能快速落地。
-      🎨&nbsp;多模态创作能力： 支持 AI 生图、生视频、图像编辑及内容生成，兼容 Seedance、MiniMax-H3、Image-2、Grok Video、Flux Klein、Gemini 等主流模型。
-      🧠&nbsp;丰富模型生态： 覆盖 OpenAI、Claude、Gemini、Grok、DeepSeek、Qwen、GLM 等语言模型，并兼容 OpenAI 标准接口。
-      ⚡&nbsp;稳定高效调用： 支持多模型、多线路灵活调度，调用记录清晰透明，满足日常创作、应用开发与批量生产需求。
-      🎁&nbsp;专属福利： 通过 <a href="https://heyroute.ai/basketikun">专属链接</a> 注册，即可领取新用户 15 美元试用额度！
-    </td>
-  </tr>
-</table>
 
 ## 核心功能
 
@@ -230,24 +148,6 @@ docker compose up -d
     <td width="50%"><img src="https://i.ibb.co/XrnfXHx7/image.png" alt="image" border="0"></td>
   </tr>
 </table>
-
-## 联系方式
-
-项目定制二次开发需求 / 生图 API 需求可联系。
-
-邮箱：1844025705@qq.com · QQ：1844025705
-
-## 赞助支持
-
-本项目长期开放广告赞助合作，欢迎品牌 / 产品投放，你的支持是持续更新的动力！
-
-有广告赞助意向请通过上方联系方式沟通。
-
-## 社区支持
-
-学 AI，上 L 站：[LinuxDO](https://linux.do/)
-
-点击链接加入群聊【开源无限画布(2群)】：https://qm.qq.com/q/HRt2kUnYiG
 
 ## 开源协议
 

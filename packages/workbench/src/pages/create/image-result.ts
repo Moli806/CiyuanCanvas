@@ -1,6 +1,6 @@
 import type { StoredOutputImage } from "@infinite-canvas/shared/sync-records";
 import { uploadCanvasAsset } from "@workbench/ciyuan/catalog";
-import { imageBlobDimensions, readImageBlob, resolveImageInput, saveImageBlob } from "@workbench/services/image-storage";
+import { imageBlobDimensions, readImageBlob, resolveImageInput, saveImageBlob, saveImageThumbnailIfEnabled } from "@workbench/services/image-storage";
 
 function isCiyuanAssetUrl(value: string) {
     if (typeof window === "undefined" || !value) return false;
@@ -31,7 +31,13 @@ export async function prepareImageResult(id: string, url: string, startedAt: num
     const { width, height } = await imageBlobDimensions(file, signal).catch(() => ({ width: 0, height: 0 }));
     const mimeType = file.type.startsWith("image/") ? file.type : "";
     const meta = { id, width, height, bytes: file.size, mimeType, durationMs: performance.now() - startedAt };
-    const storageKey = "storageKey" in source ? source.storageKey : await saveImageBlob(file);
+    let storageKey: string;
+    if ("storageKey" in source) {
+        storageKey = source.storageKey;
+        await saveImageThumbnailIfEnabled(storageKey, file);
+    } else {
+        storageKey = await saveImageBlob(file);
+    }
 
     if (!isCiyuanAssetUrl(url)) {
         try {

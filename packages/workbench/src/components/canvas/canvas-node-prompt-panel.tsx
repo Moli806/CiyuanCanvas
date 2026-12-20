@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { motion } from "motion/react";
 import { AlertTriangle, ArrowUp, LoaderCircle, Maximize2, Square } from "lucide-react";
+import { MOTION_POPOVER_SPRING } from "@workbench/components/ui/react-bits";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 import { toast } from "sonner";
@@ -26,7 +28,7 @@ import { canvasApply, nodeGenerate, nodeStop } from "@infinite-canvas/plugin-sdk
 import { executeCommand } from "@workbench/lib/plugins/commands";
 import { canvasBinding } from "@workbench/lib/plugins/runtime";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
-import { formatGenerationError } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { formatGenerationError, isStandaloneImportedImage } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resource-references";
 import { applyNodeConfigPatch } from "@workbench/lib/canvas/canvas-node-factory";
 import { isNodeGenerationStopped } from "@workbench/lib/canvas/confirm-node-stop";
@@ -54,10 +56,11 @@ export function CanvasNodePromptPanel({ ctx, session, mode, onImageSettingsOpenC
     // 固定宽高比的节点只保留分辨率选择，尺寸统一按该比例换算，一次生成一张。
     const config = fixedRatio ? { ...nodeConfig, size: computeMediaSize(inferMediaScale(nodeConfig.size) === "auto" ? "2k" : inferMediaScale(nodeConfig.size), fixedRatio), count: "1" } : nodeConfig;
     const hasTextContent = mode === "text" && Boolean(node.metadata?.content);
-    const hasImageContent = mode === "image" && Boolean(node.metadata?.storageKey || node.metadata?.content);
     const connectedRefs = mentionReferences.filter((reference) => reference.nodeId !== node.id);
     const connectedImageCount = connectedRefs.filter((reference) => reference.kind === "image").length;
     const connectedVideoCount = connectedRefs.filter((reference) => reference.kind === "video").length;
+    const hasStandaloneSelfRef = mode === "image" && (isStandaloneImportedImage(node) || (node.metadata?.imageEditMode === "source" && Boolean(node.metadata?.references?.length)));
+    const hasImageContent = mode === "image" && !connectedImageCount && hasStandaloneSelfRef;
     const activeModelName = modelOptionName(config.model);
     const videoSpec = mode === "video" ? getCiyuanModel(activeModelName)?.video : undefined;
     const imageSpec = mode === "image" ? getCiyuanModel(activeModelName)?.image : undefined;
@@ -118,6 +121,7 @@ export function CanvasNodePromptPanel({ ctx, session, mode, onImageSettingsOpenC
         if (isRunning || disallowImagesForVideo || missingRequiredVideoRefs || missingRequiredImageRefs || tooManyImageRefs) return;
         const text = hidePrompt ? "" : prompt;
         if (!hidePrompt && !text && !canUseReferences) return;
+        // 生成绑定画布会话。面板收起只取消选中，不能中断已经提交并计费的请求。
         void runProjectCommand(nodeGenerate, { nodeId: node.id, mode, prompt: text }).catch((error) => {
             if (!isNodeGenerationStopped(error)) report(error);
         });
@@ -130,9 +134,13 @@ export function CanvasNodePromptPanel({ ctx, session, mode, onImageSettingsOpenC
     const promptPlaceholder = ({ "image": "描述要生成的图片内容", "video": "描述要生成的视频内容", "audio": "描述要生成的音频内容", "text": "请输入你想要生成的文本内容", "editImage": "请输入你想要把这张图修改成什么", "editText": "请输入你想要将本段文本修改成什么" } as Record<string, string>)[mode === "image" && hasImageContent ? "editImage" : mode === "text" && hasTextContent ? "editText" : mode];
 
     return (
-        <div
+        <motion.div
+            key={node.id}
+            initial={{ opacity: 0, y: 10, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={MOTION_POPOVER_SPRING}
             data-canvas-no-zoom
-            className="rounded-2xl border p-3 shadow-2xl backdrop-blur"
+            className="origin-top rounded-2xl border p-3 shadow-2xl backdrop-blur"
             style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onMouseDown={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
@@ -247,7 +255,7 @@ export function CanvasNodePromptPanel({ ctx, session, mode, onImageSettingsOpenC
                     />
                 </div>
             </CanvasDialog>
-        </div>
+        </motion.div>
     );
 }
 
