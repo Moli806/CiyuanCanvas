@@ -7,6 +7,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infinite-canvas/plugin-sdk/ui/tooltip";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
+import { CiyuanAgentSkillPicker } from "@workbench/ciyuan/agent-skill-picker";
+import type { AgentSkillId } from "@workbench/ciyuan/agent-skills";
 import { clampMusicDuration, CiyuanAudioSettingsPanel, formatCiyuanAudioSummary } from "@workbench/ciyuan/audio-settings-panel";
 import {
     getCiyuanAudioMode,
@@ -103,6 +105,8 @@ export function CreateComposer({
     onOpenAssets,
     openConfigDialog,
     onStop,
+    agentSkillId,
+    onAgentSkillChange,
     inline = false,
 }: {
     type: CreateMode;
@@ -134,6 +138,8 @@ export function CreateComposer({
     onOpenAssets: () => void;
     openConfigDialog: (shouldPromptContinue?: boolean) => void;
     onStop?: () => void;
+    agentSkillId?: AgentSkillId | null;
+    onAgentSkillChange?: (skillId: AgentSkillId | null) => void;
     inline?: boolean;
 }) {
     const fileInput = useRef<HTMLInputElement>(null);
@@ -670,7 +676,17 @@ export function CreateComposer({
                         onMissingConfig={() => openConfigDialog(false)}
                         pricingContext={pricingContext}
                     />
-                    {type === "agent" ? <CreateAgentSettings /> : <Popover>
+                    {type === "agent" ? (
+                        <>
+                            <CreateAgentSettings />
+                            <CiyuanAgentSkillPicker
+                                surface="create"
+                                value={agentSkillId ?? null}
+                                onChange={(next) => onAgentSkillChange?.(next)}
+                                disabled={running}
+                            />
+                        </>
+                    ) : <Popover>
                         <PopoverTrigger asChild>
                             <Button type="button" variant="outline" aria-label="生成参数" className="h-8 shrink-0 rounded-lg px-2.5 font-normal sm:px-3">
                                 <SlidersHorizontal data-icon="inline-start" />

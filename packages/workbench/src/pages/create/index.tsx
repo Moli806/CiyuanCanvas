@@ -8,6 +8,8 @@ import { useLocation, useSearchParams } from "react-router-dom";
 import type { CanvasAssetInput } from "@infinite-canvas/plugin-sdk";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import type { StoredOutputAudio, StoredOutputImage, StoredOutputModel3D, StoredOutputVideo } from "@infinite-canvas/shared/sync-records";
+import { getAgentSkill } from "@workbench/ciyuan/agent-skills";
+import { useAgentSkillStore } from "@workbench/ciyuan/agent-skill-store";
 import { CiyuanCreateShortcuts } from "@workbench/ciyuan/create-shortcuts";
 import { getCiyuanAudioMode, getCiyuanModel, getModel3DMaxImages, getModel3DMinImages, isImagePromptOptional, isModel3DPromptOptional, usesSourceVideoDuration } from "@workbench/ciyuan/catalog";
 import { validateModel3DViews } from "@workbench/ciyuan/model3d-spec";
@@ -182,6 +184,10 @@ export default function CreatePage() {
     const { model: workbenchModel, unavailableModel, selectModel } = useWorkbenchModel(type, handleHandoffPrompt);
     const generation = useCreateGeneration({ upsert, update, remove }, pageSignal, generationConfig);
     const agent = useCreateAgent({ config: generationConfig, openConfigDialog });
+    const createSkillId = useAgentSkillStore((state) => state.createSkillId);
+    const setCreateSkillId = useAgentSkillStore((state) => state.setCreateSkillId);
+    const activeAgentSkill = type === "agent" ? getAgentSkill(createSkillId) : undefined;
+    const starterPrompts = activeAgentSkill ? activeAgentSkill.starterPrompts : PRESET_PROMPTS;
     const agentThread = agent.threads.find((thread) => thread.id === activeSessionId);
     const sessions = useMemo(() => mergeSessions(createSessions(logs), agent.threads.map(agentSession)), [logs, agent.threads]);
     const entries = useMemo(() => sessionLogs(logs, activeSessionId), [logs, activeSessionId]);
@@ -633,7 +639,7 @@ export default function CreatePage() {
             const text = prompt;
             const sent = references;
             clearComposer();
-            void agent.send(activeSessionId, text, { references: sent });
+            void agent.send(activeSessionId, text, { references: sent, skillId: createSkillId });
             return;
         }
         void runGeneration(type, effectivePrompt, clearComposer);
@@ -1027,6 +1033,8 @@ export default function CreatePage() {
         onOpenAssets: () => setAssetPickerOpen(true),
         openConfigDialog,
         onStop: agentRunning ? agent.stop : undefined,
+        agentSkillId: createSkillId,
+        onAgentSkillChange: setCreateSkillId,
     };
     const handleUseShowcaseItem = useCallback((item: CiyuanShowcaseItem) => {
         const targetMode: "image" | "video" = item.category === "video" ? "video" : "image";
@@ -1063,7 +1071,7 @@ export default function CreatePage() {
                         <div className="mt-7 w-full"><CreateComposer {...composerProps} inline /></div>
                         {(type === "video" && videoSpec?.prompt_optional) || imagePromptOptional || model3dPromptOptional ? null : (
                             <div className="mt-5 flex w-full flex-wrap items-center justify-center gap-2">
-                                {PRESET_PROMPTS.map((preset) => (
+                                {starterPrompts.map((preset) => (
                                     <button key={preset} type="button" title="点击填入输入框" aria-label={`填入提示词：${preset}`} onClick={() => setPrompt(preset)}
                                         className="rounded-full border border-border/70 bg-card px-3.5 py-1.5 text-xs text-muted-foreground shadow-xs transition-colors hover:border-foreground/20 hover:text-foreground sm:text-sm">
                                         {preset}

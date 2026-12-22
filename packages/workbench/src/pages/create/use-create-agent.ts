@@ -7,10 +7,12 @@ import { runModelCall } from "@workbench/services/api/model-plugin";
 import { hasToolCall, type ModelMessage } from "ai";
 import type { TextAgentResult } from "@workbench/services/api/text-agent";
 import type { ReferenceImage } from "@workbench/types/image";
+import { composeAgentSystemPrompt, type AgentSkillId } from "@workbench/ciyuan/agent-skills";
+import { useAgentSkillStore } from "@workbench/ciyuan/agent-skill-store";
 import { agentTitle, deleteAgentThread, readAgentThreads, saveAgentThread, type CreateAgentItem, type CreateAgentThread } from "@workbench/services/create/agent-logs";
 import { createAgentSystemPrompt, createCreateAgentTools } from "./create-agent-tools";
 
-type SendOptions = { references: ReferenceImage[] };
+type SendOptions = { references: ReferenceImage[]; skillId?: AgentSkillId | null };
 type RunOptions = SendOptions & { visible?: boolean; notice?: string };
 
 function usageOf(usage: { inputTokens?: number; outputTokens?: number; outputTokenDetails?: { reasoningTokens?: number }; inputTokenDetails?: { cacheReadTokens?: number } }): AgentTokenUsage {
@@ -118,13 +120,15 @@ export function useCreateAgent({ config, openConfigDialog }: {
             }
             const requestConfig = resolveModelRequestConfig(config, config.textModel);
             requestConfig.reasoningEffort = requestConfig.agentSettings?.reasoningEffort ?? config.reasoningEffort;
+            const activeSkillId = options.skillId !== undefined ? options.skillId : useAgentSkillStore.getState().createSkillId;
+            const systemPrompt = composeAgentSystemPrompt(createAgentSystemPrompt, activeSkillId, "create");
             const result = await runModelCall<TextAgentResult>({
                 capability: "text",
                 script: requestConfig.script,
                 config: requestConfig,
                 tools: createCreateAgentTools(),
                 stopWhen: hasToolCall("generate_image", "generate_video", "generate_music", "generate_speech", "generate_audio"),
-                messages: [{ role: "system", content: createAgentSystemPrompt }, ...messages],
+                messages: [{ role: "system", content: systemPrompt }, ...messages],
                 contextTokens: latest.contextTokens,
                 signal,
                 onAgentCompacting: (value) => setCompacting(value),
@@ -218,7 +222,8 @@ export function useCreateAgent({ config, openConfigDialog }: {
     const continueGeneration = useCallback((sessionId: string, note: string, options: SendOptions) => {
         const current = threadsRef.current.find((thread) => thread.id === sessionId);
         if (!current || runRef.current || current.items.some((item) => item.role === "tool" && (item.status === "waiting" || item.status === "generating"))) return;
-        return send(sessionId, note, { ...options, visible: false, notice: "已确认生成，继续执行后续步骤。" });
+        const skillId = options.skillId !== undefined ? options.skillId : useAgentSkillStore.getState().createSkillId;
+        return send(sessionId, note, { ...options, skillId, visible: false, notice: "已确认生成，继续执行后续步骤。" });
     }, [send]);
 
     const stop = useCallback(() => runRef.current?.abort(), []);

@@ -8,6 +8,8 @@ import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
 import { agentHistoryReady, confirmChatSubmission, useAgentChatStore, type AgentChatImage, type AgentChatItem, type ChatSubmission } from "@workbench/stores/use-agent-chat-store";
 import { channelWrites, resolveModelRequestConfig, useConfigStore } from "@workbench/stores/use-config-store";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
+import { composeAgentSystemPrompt } from "@workbench/ciyuan/agent-skills";
+import { useAgentSkillStore } from "@workbench/ciyuan/agent-skill-store";
 import { createCanvasTools } from "@workbench/lib/agent/canvas-tools";
 import { runModelCall } from "./model-plugin";
 import type { TextAgentResult } from "./text-agent";
@@ -125,12 +127,14 @@ async function runAgentMessage(projectId: string, threadId: string, options: Age
         const requestConfig = resolveModelRequestConfig(config, config.textModel);
         requestConfig.reasoningEffort = requestConfig.agentSettings?.reasoningEffort ?? config.reasoningEffort;
         failureMessage = "本次回复未完成，请稍后重试，或在渠道设置中检查模型与调用方式。";
+        const canvasSkillId = useAgentSkillStore.getState().canvasSkillId;
+        const systemPrompt = composeAgentSystemPrompt(`${instructions}\n当前项目：${projectId}\n${config.systemPrompt}`, canvasSkillId, "canvas");
         const result = await runModelCall<TextAgentResult>({
             capability: "text",
             script: requestConfig.script,
             config: requestConfig,
             tools: await createCanvasTools(projectId, signal),
-            messages: [{ role: "system", content: `${instructions}\n当前项目：${projectId}\n${config.systemPrompt}` }, ...contextMessages],
+            messages: [{ role: "system", content: systemPrompt }, ...contextMessages],
             signal,
             contextTokens,
             compactContext: options.compact,

@@ -10,6 +10,9 @@ import { Message, MessageContent, MessageResponse } from "@workbench/components/
 import { Shimmer } from "@workbench/components/ai-elements/shimmer";
 import { Tool, ToolHeader } from "@workbench/components/ai-elements/tool";
 
+import { CiyuanAgentSkillPicker } from "@workbench/ciyuan/agent-skill-picker";
+import { getAgentSkill } from "@workbench/ciyuan/agent-skills";
+import { useAgentSkillStore } from "@workbench/ciyuan/agent-skill-store";
 import { CiyuanModelPicker } from "@workbench/ciyuan/model-picker";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { getAgentUsage } from "@workbench/lib/agent/agent-chat-usage";
@@ -39,6 +42,10 @@ export function AgentChat() {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const config = useConfigStore((state) => state.config);
     const updateConfig = useConfigStore((state) => state.updateConfig);
+    const canvasSkillId = useAgentSkillStore((state) => state.canvasSkillId);
+    const setCanvasSkillId = useAgentSkillStore((state) => state.setCanvasSkillId);
+    const activeSkill = getAgentSkill(canvasSkillId);
+    const emptyPrompts = activeSkill ? activeSkill.starterPrompts : starterPrompts;
     const threadId = useAgentChatStore((state) => state.activeThreadIds[projectId]);
     const thread = useAgentChatStore((state) => state.threads.find((item) => item.id === threadId));
     const storageError = useAgentChatStore((state) => state.storageError);
@@ -112,9 +119,16 @@ export function AgentChat() {
         <>
             {!items?.length ? (
                 <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-5 text-center">
-                    <h3 className="text-sm font-medium">描述你想在画布上完成的事情</h3>
+                    <div className="space-y-1.5">
+                        {activeSkill ? (
+                            <span className="inline-flex items-center rounded-full border border-primary/35 bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary">
+                                当前技能：{activeSkill.name}
+                            </span>
+                        ) : null}
+                        <h3 className="text-sm font-medium">{activeSkill ? activeSkill.description : "描述你想在画布上完成的事情"}</h3>
+                    </div>
                     <div className="flex w-full flex-col gap-1.5">
-                        {starterPrompts.map((text) => <Button key={text} type="button" variant="ghost" className="h-auto justify-center whitespace-normal rounded-xl px-3 py-2 text-center text-sm font-normal hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.muted }} disabled={threadLocked} onClick={() => setPrompt(text)}>{text}</Button>)}
+                        {emptyPrompts.map((text) => <Button key={text} type="button" variant="ghost" className="h-auto justify-center whitespace-normal rounded-xl px-3 py-2 text-center text-sm font-normal hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.muted }} disabled={threadLocked} onClick={() => setPrompt(text)}>{text}</Button>)}
                     </div>
                 </div>
             ) : <Conversation className="min-h-0 flex-1">
@@ -173,6 +187,7 @@ export function AgentChat() {
                         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(event) => { void addImages(Array.from(event.target.files!)); event.target.value = ""; }} />
                         <Button type="button" variant="ghost" size="icon-sm" className="agent-panel-action" aria-label="添加参考图" title="添加参考图，也可粘贴或拖入" disabled={busy || threadLocked || adding || !ready || storageError} onClick={() => fileRef.current?.click()}><ImagePlus className="size-4" /></Button>
                         <AgentChatSettings />
+                        <CiyuanAgentSkillPicker surface="canvas" value={canvasSkillId} onChange={setCanvasSkillId} disabled={busy || threadLocked} />
                         <div className="min-w-0 flex-1"><CiyuanModelPicker config={config} capability="text" value={config.textModel} onChange={(model) => updateConfig("textModel", model)} pricingContext={{ showTriggerPrice: false, showDropdownPrice: false }} className="!min-w-0 !border-0 !px-1 !shadow-none" /></div>
                         <Button key={actionKey} type="button" variant="ghost" size="icon-sm" className="agent-panel-action" aria-label={saving ? "取消发送" : localRun ? "停止回复" : saveError && pending.current ? "重试发送" : "发送消息"} disabled={!localRun && (busy || (!prompt && !images.length) || adding || !ready || threadLocked)} onClick={localRun ? () => {
                             const history = useAgentChatStore.getState();
