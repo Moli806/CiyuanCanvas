@@ -15,6 +15,8 @@ import { getAgentSkill } from "@workbench/ciyuan/agent-skills";
 import { useAgentSkillStore } from "@workbench/ciyuan/agent-skill-store";
 import { CiyuanModelPicker } from "@workbench/ciyuan/model-picker";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
+import { insertNewlineInTextarea } from "@workbench/lib/content-editable-prompt";
+import { isNewlineShortcutKey, isPlainEnterKey } from "@workbench/lib/keyboard-event";
 import { getAgentUsage } from "@workbench/lib/agent/agent-chat-usage";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { findGroupModel, useConfigStore } from "@workbench/stores/use-config-store";
@@ -181,7 +183,12 @@ export function AgentChat() {
                 <div className="rounded-2xl border px-3 pb-2 pt-2" style={{ borderColor: theme.node.stroke }} onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); event.stopPropagation(); } }} onDrop={(event) => { if (event.dataTransfer.files.length) { event.preventDefault(); event.stopPropagation(); void addImages(Array.from(event.dataTransfer.files)); } }} onPaste={(event) => { const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/")); if (files.length) { event.preventDefault(); event.stopPropagation(); void addImages(files); } }}>
                     {images.length ? <AgentChatImages key={`${projectId}:${threadId}`} images={images} activePreview={activeImagePreview} onRemove={removeImage} removeDisabled={saving} /> : null}
                     <Textarea className="agent-chat-input" rows={3} readOnly={threadLocked || saving} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="告诉我你想做什么…" aria-label="聊天内容" onKeyDown={(event) => {
-                        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
+                        if (isNewlineShortcutKey(event)) {
+                            event.preventDefault();
+                            insertNewlineInTextarea(event.currentTarget, (next) => setPrompt(next));
+                            return;
+                        }
+                        if (isPlainEnterKey(event)) { event.preventDefault(); send(); }
                     }} />
                     <div className="mt-2 flex items-center gap-2">
                         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(event) => { void addImages(Array.from(event.target.files!)); event.target.value = ""; }} />

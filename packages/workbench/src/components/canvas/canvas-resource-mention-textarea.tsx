@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
 
 import { canvasThemes } from "@workbench/lib/canvas-theme";
-import { isImeComposing, isPlainEnterKey } from "@workbench/lib/keyboard-event";
+import { insertNewlineInTextarea } from "@workbench/lib/content-editable-prompt";
+import { isImeComposing, isNewlineShortcutKey, isPlainEnterKey } from "@workbench/lib/keyboard-event";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { CanvasResourceReference } from "@workbench/lib/canvas/canvas-resource-references";
 import { getImagePreviewRevision, loadImagePreview, previewUrlFor, subscribeImagePreviews } from "@workbench/services/image-storage";
@@ -172,6 +173,11 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                             closeMention();
                             return;
                         }
+                    }
+                    if (isNewlineShortcutKey(event)) {
+                        event.preventDefault();
+                        insertNewlineInTextarea(event.currentTarget, (next, caret) => updateValue(next, caret));
+                        return;
                     }
                     if (isPlainEnterKey(event) && onSubmit) {
                         event.preventDefault();

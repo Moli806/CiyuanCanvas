@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { Maximize2, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
+import { appendTrailingNewlineSentinel, insertNewlineAtSelection, insertPlainTextAtSelection, serializeContentEditable } from "@workbench/lib/content-editable-prompt";
 import { imageReferenceLabel } from "@workbench/lib/image-reference-prompt";
+import { isImeComposing, isNewlineShortcutKey, isPlainEnterKey } from "@workbench/lib/keyboard-event";
 import { loadImagePreview, previewUrlFor } from "@workbench/services/image-storage";
 import type { ReferenceImage } from "@workbench/types/image";
 
@@ -20,14 +22,23 @@ export function CreationPromptEditor({ value, references, placeholder, onChange,
 }) {
     const editorRef = useRef<HTMLDivElement>(null);
     const composing = useRef(false);
+    const onChangeRef = useRef(onChange);
+    onChangeRef.current = onChange;
+    const lastEmittedRef = useRef<string | null>(null);
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
     const [expanded, setExpanded] = useState(false);
-    const images = references.filter((item) => item.type.startsWith("image/"));
+    const images = useMemo(() => references.filter((item) => item.type.startsWith("image/")), [references]);
     const options = mention
         ? images.map((item, index) => ({ item, label: imageReferenceLabel(index) }))
             .filter(({ item, label }) => !mention.query || item.name.toLowerCase().includes(mention.query.toLowerCase()) || label.includes(mention.query))
         : [];
+
+    const emitValue = useCallback((next: string) => {
+        if (next === lastEmittedRef.current) return;
+        lastEmittedRef.current = next;
+        onChangeRef.current(next);
+    }, []);
 
     useEffect(() => {
         for (const item of images) if (item.storageKey) void loadImagePreview(item.storageKey);
@@ -36,38 +47,44 @@ export function CreationPromptEditor({ value, references, placeholder, onChange,
     useEffect(() => {
         const editor = editorRef.current;
         if (!editor) return;
-        if (!value) {
-            editor.replaceChildren();
-            return;
-        }
-        if (document.activeElement === editor || readPrompt(editor) === value) return;
-        // 弹层打开时由弹层内的编辑器负责显示，避免覆盖其中的 @ 引用节点。
+        // 弹层打开时由弹层内的编辑器负责显示和同步，避免背景编辑器反向覆盖。
         if (expanded && !dialog) return;
-        editor.textContent = value;
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        range.collapse(false);
-        const selection = window.getSelection();
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-    }, [value, expanded, dialog]);
+        if (editor.contains(document.activeElement) && value === lastEmittedRef.current) return;
+        renderPromptContent(editor, value, images);
+        lastEmittedRef.current = value;
+    }, [value, expanded, dialog, images]);
 
     useEffect(() => {
-        if (dialog) editorRef.current?.focus();
+        const editor = editorRef.current;
+        if (!dialog || !editor) return;
+        editor.focus();
+        if (editor.childNodes.length) {
+            const range = document.createRange();
+            range.selectNodeContents(editor);
+            range.collapse(false);
+            const selection = window.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+        }
     }, [dialog]);
 
     useEffect(() => {
         const editor = editorRef.current;
-        if (!editor) return;
+        if (!editor || (expanded && !dialog)) return;
         const labels = new Map(images.map((item, index) => [item.id, `@${imageReferenceLabel(index)}`]));
+        let changed = false;
         editor.querySelectorAll<HTMLElement>("[data-reference-id]").forEach((node) => {
             const label = labels.get(node.dataset.referenceId || "");
-            if (!label) node.remove();
-            else node.dataset.mention = label;
+            if (!label) {
+                node.remove();
+                changed = true;
+            } else if (node.dataset.mention !== label) {
+                node.dataset.mention = label;
+                changed = true;
+            }
         });
-        const next = readPrompt(editor).replace(/\n{3,}/g, "\n\n");
-        if (next !== value) onChange(next);
-    }, [images, onChange, value]);
+        if (changed) emitValue(readPrompt(editor));
+    }, [images, expanded, dialog, emitValue]);
 
     const updateMention = () => {
         const selection = window.getSelection();
@@ -91,21 +108,8 @@ export function CreationPromptEditor({ value, references, placeholder, onChange,
 
     const selectMention = (item: ReferenceImage, label: string) => {
         if (!mention || !editorRef.current) return;
-        const token = document.createElement("span");
-        token.contentEditable = "false";
-        token.dataset.referenceId = item.id;
-        token.dataset.mention = `@${label}`;
-        token.className = "mx-1 inline-flex size-5 items-center overflow-hidden rounded-sm border bg-muted align-[-0.2em] text-[10px]";
-        token.title = `@${label} · ${item.name}`;
-        const source = item.dataUrl || previewUrlFor(item.storageKey);
-        if (source) {
-            const image = document.createElement("img");
-            image.src = source;
-            image.alt = label;
-            image.className = "size-full object-cover";
-            token.appendChild(image);
-        } else token.textContent = label;
-        const trailingSpace = document.createTextNode(" ");
+        const token = createMentionChip(item, `@${label}`);
+        const trailingSpace = document.createTextNode("\u00A0");
         mention.range.deleteContents();
         mention.range.insertNode(trailingSpace);
         mention.range.insertNode(token);
@@ -117,11 +121,11 @@ export function CreationPromptEditor({ value, references, placeholder, onChange,
         selection?.addRange(caret);
         setMention(null);
         editorRef.current.focus();
-        syncValue(editorRef.current, onChange);
+        emitValue(readPrompt(editorRef.current));
     };
 
     const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-        if (composing.current) return;
+        if (composing.current || isImeComposing(event)) return;
         if (mention && options.length) {
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
@@ -140,7 +144,14 @@ export function CreationPromptEditor({ value, references, placeholder, onChange,
                 return;
             }
         }
-        if (event.key === "Enter" && !event.shiftKey) {
+        if (isNewlineShortcutKey(event)) {
+            event.preventDefault();
+            insertNewlineAtSelection(event.currentTarget);
+            emitValue(readPrompt(event.currentTarget));
+            updateMention();
+            return;
+        }
+        if (isPlainEnterKey(event) && !dialog) {
             event.preventDefault();
             onSubmit();
         }
@@ -183,27 +194,42 @@ export function CreationPromptEditor({ value, references, placeholder, onChange,
                 )}
                 onInput={(event) => {
                     if (composing.current) return;
-                    syncValue(event.currentTarget, onChange);
+                    emitValue(readPrompt(event.currentTarget));
                     updateMention();
                 }}
                 onCompositionStart={() => { composing.current = true; }}
                 onCompositionEnd={(event) => {
                     composing.current = false;
-                    syncValue(event.currentTarget, onChange);
+                    emitValue(readPrompt(event.currentTarget));
                     updateMention();
                 }}
                 onClick={updateMention}
                 onKeyUp={updateMention}
                 onKeyDown={handleKeyDown}
-                onPaste={(event) => {
+                onPaste={(event: ClipboardEvent<HTMLDivElement>) => {
                     const data = event.clipboardData;
                     if (!data) return;
-                    // 一律由这里接管：只写入纯文本，图片交给参考图区，避免浏览器把原图或来源样式贴进编辑器。
+                    // 图片交给外层 useReferencePaste，不把 Mac 访达复制图片附带的文件名贴进提示词。
+                    if (Array.from(data.files).some((file) => file.type.startsWith("image/"))) {
+                        event.preventDefault();
+                        return;
+                    }
                     event.preventDefault();
                     const text = data.getData("text/plain");
                     if (!text) return;
-                    insertPlainText(event.currentTarget, text);
-                    syncValue(event.currentTarget, onChange);
+                    event.stopPropagation();
+                    insertPlainTextAtSelection(event.currentTarget, text);
+                    emitValue(readPrompt(event.currentTarget));
+                    updateMention();
+                }}
+                onDrop={(event: DragEvent<HTMLDivElement>) => {
+                    if (event.dataTransfer.files.length) return;
+                    const text = event.dataTransfer.getData("text/plain");
+                    if (!text) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    insertPlainTextAtSelection(event.currentTarget, text);
+                    emitValue(readPrompt(event.currentTarget));
                     updateMention();
                 }}
             />
@@ -229,11 +255,11 @@ export function CreationPromptEditor({ value, references, placeholder, onChange,
                                     references={references}
                                     placeholder={placeholder}
                                     onChange={onChange}
-                                    onSubmit={() => {
-                                        setExpanded(false);
-                                        onSubmit();
-                                    }}
+                                    onSubmit={onSubmit}
                                 />
+                                <p className="mt-2 text-xs text-muted-foreground">
+                                    按 Enter 可直接换行分段，编辑完成后关闭弹窗点击发送按钮生成；主输入框支持 Shift+Enter / Ctrl+Enter 换行。
+                                </p>
                             </div>
                         </Dialog.Content>
                     </Dialog.Portal>
@@ -243,46 +269,56 @@ export function CreationPromptEditor({ value, references, placeholder, onChange,
     );
 }
 
-/** 粘贴只保留纯文本，避免带入来源网页的字号、颜色、对齐和链接。 */
-function insertPlainText(editor: HTMLDivElement, text: string) {
-    editor.focus();
-    const selection = window.getSelection();
-    if (!selection || !selection.rangeCount || !selection.anchorNode || !editor.contains(selection.anchorNode)) {
-        const range = document.createRange();
-        range.selectNodeContents(editor);
-        range.collapse(false);
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-    }
-    if (document.execCommand("insertText", false, text)) return;
-    const active = window.getSelection();
-    if (!active?.rangeCount) return;
-    const range = active.getRangeAt(0);
-    range.deleteContents();
-    const fragment = document.createDocumentFragment();
-    text.split(/\r?\n/).forEach((line, index) => {
-        if (index) fragment.appendChild(document.createElement("br"));
-        fragment.appendChild(document.createTextNode(line));
+function createMentionChip(item: ReferenceImage, mentionLabel: string): HTMLSpanElement {
+    const label = mentionLabel.replace(/^@/, "");
+    const token = document.createElement("span");
+    token.contentEditable = "false";
+    token.dataset.referenceId = item.id;
+    token.dataset.mention = mentionLabel;
+    token.className = "mx-1 inline-flex size-5 items-center overflow-hidden rounded-sm border bg-muted align-[-0.2em] text-[10px]";
+    token.title = `${mentionLabel} · ${item.name}`;
+    const source = item.dataUrl || previewUrlFor(item.storageKey);
+    if (source) {
+        const image = document.createElement("img");
+        image.src = source;
+        image.alt = label;
+        image.className = "size-full object-cover";
+        token.appendChild(image);
+    } else token.textContent = label;
+    return token;
+}
+
+function renderPromptContent(editor: HTMLElement, value: string, images: ReferenceImage[]) {
+    editor.replaceChildren();
+    if (!value) return;
+    const byLabel = new Map<string, ReferenceImage>();
+    images.forEach((item, index) => {
+        byLabel.set(`@${imageReferenceLabel(index)}`, item);
     });
-    const last = fragment.lastChild;
-    range.insertNode(fragment);
-    if (last) {
-        const caret = document.createRange();
-        caret.setStartAfter(last);
-        caret.collapse(true);
-        active.removeAllRanges();
-        active.addRange(caret);
+    const labels = Array.from(byLabel.keys()).sort((a, b) => b.length - a.length);
+    if (!labels.length) {
+        editor.appendChild(document.createTextNode(value));
+        appendTrailingNewlineSentinel(editor, value);
+        return;
     }
+    const pattern = new RegExp(`(${labels.map((label) => label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "g");
+    let lastIndex = 0;
+    for (const match of value.matchAll(pattern)) {
+        if (match.index === undefined) continue;
+        if (match.index > lastIndex) {
+            editor.appendChild(document.createTextNode(value.slice(lastIndex, match.index)));
+        }
+        const matched = match[0];
+        const image = byLabel.get(matched);
+        editor.appendChild(image ? createMentionChip(image, matched) : document.createTextNode(matched));
+        lastIndex = match.index + matched.length;
+    }
+    if (lastIndex < value.length) {
+        editor.appendChild(document.createTextNode(value.slice(lastIndex)));
+    }
+    appendTrailingNewlineSentinel(editor, value);
 }
 
-function syncValue(editor: HTMLElement, onChange: (value: string) => void) {
-    onChange(readPrompt(editor).replace(/\n{3,}/g, "\n\n"));
-}
-
-function readPrompt(node: Node): string {
-    if (node instanceof HTMLElement && node.dataset.mention) return node.dataset.mention;
-    if (node.nodeName === "BR") return "\n";
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent || "";
-    const content = Array.from(node.childNodes).map(readPrompt).join("");
-    return node instanceof HTMLDivElement && node.parentElement?.isContentEditable ? `\n${content}` : content;
+function readPrompt(editor: HTMLElement): string {
+    return serializeContentEditable(editor, (node) => node.dataset?.mention);
 }

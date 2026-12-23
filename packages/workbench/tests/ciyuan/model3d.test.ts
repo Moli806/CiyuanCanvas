@@ -499,3 +499,17 @@ test("setCiyuanCatalog normalizes PG strict 3D canvas_config for Rodin Gen-2.5, 
         seedModel3DCatalog();
     }
 });
+
+test("buildModel3DLog preserves multiline prompt instead of clearing it", async () => {
+    const { buildModel3DLog } = await import("../../src/services/create/logs.ts");
+    const prompt = "第一行：写实陶瓷花瓶\n\n第二行：青花瓷纹理";
+    const log = buildModel3DLog(
+        prompt,
+        "provider:Hyper-Rodin-Gen-2.5",
+        useConfigStore.getState(),
+        [],
+        "session-3d",
+    );
+    assert.equal(log.prompt, prompt);
+    assert.equal(log.title, "第一行：写实陶瓷花瓶\n\n第二行：青花");
+});

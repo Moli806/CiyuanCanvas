@@ -234,7 +234,7 @@ export function buildModel3DLog(
         kind: "model3d", id: crypto.randomUUID(), generationId: crypto.randomUUID(), sessionId,
         createdAt: Date.now(),
         title: prompt.trim().slice(0, 18) || (references[0]?.name ? `${displayModel} · ${references[0].name}` : displayModel || "3D 模型"),
-        prompt: "",
+        prompt,
         time: new Date().toLocaleString("zh-CN", { hour12: false }),
         model,
         config: {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
+import type { ClipboardEvent, CSSProperties, DragEvent, KeyboardEvent, MouseEvent, PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { ImagePreview } from "@workbench/components/ui/image-preview-group";
 import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
@@ -7,7 +7,8 @@ import { LayoutGroup, motion } from "motion/react";
 import { MOTION_POPOVER_SPRING, MOTION_TAB_SPRING } from "@workbench/components/ui/react-bits";
 
 import { canvasThemes } from "@workbench/lib/canvas-theme";
-import { isImeComposing, isPlainEnterKey } from "@workbench/lib/keyboard-event";
+import { appendTrailingNewlineSentinel, insertNewlineAtSelection, insertPlainTextAtSelection, serializeContentEditable } from "@workbench/lib/content-editable-prompt";
+import { isImeComposing, isNewlineShortcutKey, isPlainEnterKey } from "@workbench/lib/keyboard-event";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { CanvasResourceReference } from "@workbench/lib/canvas/canvas-resource-references";
 import { useImagePreview } from "@workbench/hooks/use-image-preview";
@@ -40,7 +41,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     const composingRef = useRef(false);
     // Track the last value emitted to the parent. An identical focused value is this component's own echo,
     // so skip rebuilding to preserve the caret and IME. Rebuild external changes even while focused.
-    const lastEmittedRef = useRef(value);
+    const lastEmittedRef = useRef<string | null>(null);
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
     const { preview: imagePreview, openImage } = useImagePreview();
@@ -84,10 +85,12 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
             if (reference) editor.append(createReferenceChip(reference, theme, openReferenceImage));
             else editor.append(document.createTextNode(token.label));
         });
+        appendTrailingNewlineSentinel(editor, value);
         lastEmittedRef.current = value;
     }, [tokens, referenceByLabel, theme, value, openReferenceImage, previewRevision]);
 
     const emit = (next: string) => {
+        if (next === lastEmittedRef.current) return;
         lastEmittedRef.current = next;
         onChange(next);
     };
@@ -100,13 +103,13 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     };
 
     const syncMention = () => {
-        const text = textBeforeCaret();
-        const match = /@([^\s@]*)$/.exec(text);
-        if (!match || !activeReferences.length) {
+        const editor = editorRef.current;
+        const active = editor ? getActiveMentionRange(editor) : null;
+        if (!active || !activeReferences.length) {
             closeMention();
             return;
         }
-        setMention({ query: match[1] || "", rect: caretRect() });
+        setMention({ query: active.query, rect: caretRect() });
         setActiveIndex(0);
     };
 
@@ -118,7 +121,7 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
     const insertReference = (reference: CanvasResourceReference) => {
         const editor = editorRef.current;
         if (!editor) return;
-        removeActiveMention();
+        removeActiveMention(editor);
         const chip = createReferenceChip(reference, theme, openReferenceImage);
         const space = document.createTextNode(" ");
         const selection = window.getSelection();
@@ -195,12 +198,39 @@ export function CanvasPromptChipInput({ value, references, onChange, onSubmit, c
                         requestAnimationFrame(syncFromEditor);
                         return;
                     }
+                    if (isNewlineShortcutKey(event)) {
+                        event.preventDefault();
+                        if (editorRef.current) {
+                            insertNewlineAtSelection(editorRef.current);
+                            syncFromEditor();
+                        }
+                        return;
+                    }
                     if (isPlainEnterKey(event) && onSubmit) {
                         event.preventDefault();
                         onSubmit();
                         return;
                     }
                     requestAnimationFrame(syncMention);
+                }}
+                onPaste={(event: ClipboardEvent<HTMLDivElement>) => {
+                    const data = event.clipboardData;
+                    if (!data) return;
+                    event.preventDefault();
+                    const text = data.getData("text/plain");
+                    if (!text) return;
+                    event.stopPropagation();
+                    insertPlainTextAtSelection(event.currentTarget, text);
+                    syncFromEditor();
+                }}
+                onDrop={(event: DragEvent<HTMLDivElement>) => {
+                    if (event.dataTransfer.files.length) return;
+                    const text = event.dataTransfer.getData("text/plain");
+                    if (!text) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    insertPlainTextAtSelection(event.currentTarget, text);
+                    syncFromEditor();
                 }}
                 onBlur={() => window.setTimeout(closeMention, 120)}
             />
@@ -349,31 +379,29 @@ function createReferenceChip(reference: CanvasResourceReference, theme: (typeof 
 }
 
 function serializeEditor(editor: HTMLElement) {
-    return serializeNodes(editor.childNodes).replace(/﻿/g, "");
+    return serializeContentEditable(editor, (node) => node.dataset?.refLabel);
 }
 
-function serializeNodes(nodes: NodeListOf<ChildNode>) {
-    let result = "";
-    nodes.forEach((node) => {
-        if (node.nodeType === Node.TEXT_NODE) result += node.textContent || "";
-        if (!(node instanceof HTMLElement)) return;
-        const label = node.dataset.refLabel;
-        if (label) result += label;
-        else if (node.tagName === "BR") result += "\n";
-        else result += serializeNodes(node.childNodes);
-    });
-    return result;
-}
-
-function removeActiveMention() {
+function getActiveMentionRange(editor: HTMLElement) {
     const selection = window.getSelection();
-    if (!selection?.rangeCount) return;
-    const range = selection.getRangeAt(0);
-    const text = textBeforeCaret();
-    const match = /@([^\s@]*)$/.exec(text);
-    if (!match) return;
-    range.setStart(range.startContainer, Math.max(0, range.startOffset - (match[1] || "").length - 1));
+    const node = selection?.anchorNode;
+    const offset = selection?.anchorOffset ?? 0;
+    if (!selection?.isCollapsed || !node || node.nodeType !== Node.TEXT_NODE || !editor.contains(node)) return null;
+    const match = /@([^\s@]*)$/.exec((node.textContent || "").slice(0, offset));
+    if (!match) return null;
+    return { node, start: offset - match[0].length, end: offset, query: match[1] || "" };
+}
+
+function removeActiveMention(editor: HTMLElement) {
+    const selection = window.getSelection();
+    const active = getActiveMentionRange(editor);
+    if (!selection || !active) return;
+    const range = document.createRange();
+    range.setStart(active.node, active.start);
+    range.setEnd(active.node, active.end);
     range.deleteContents();
+    selection.removeAllRanges();
+    selection.addRange(range);
 }
 
 // Chips are atomic contentEditable="false" blocks and are removed as a unit with adjacent Backspace/Delete presses.
@@ -407,18 +435,8 @@ function adjacentReferenceNode(range: Range, key: string) {
 
 function findReferenceSibling(node: Node, previous: boolean, includeSelf = false): HTMLElement | null {
     let current: Node | null = includeSelf ? node : previous ? node.previousSibling : node.nextSibling;
-    while (current && current.nodeType === Node.TEXT_NODE && !(current.textContent || "").trim()) current = previous ? current.previousSibling : current.nextSibling;
+    while (current && current.nodeType === Node.TEXT_NODE && /^[ \u00A0\uFEFF]*$/.test(current.textContent || "")) current = previous ? current.previousSibling : current.nextSibling;
     return current instanceof HTMLElement && current.dataset.refLabel ? current : null;
-}
-
-function textBeforeCaret() {
-    const selection = window.getSelection();
-    if (!selection?.rangeCount) return "";
-    const range = selection.getRangeAt(0).cloneRange();
-    const editor = closestEditor(range.startContainer);
-    if (!editor) return "";
-    range.setStart(editor, 0);
-    return range.toString();
 }
 
 function caretRect(): DOMRect | null {

@@ -9,6 +9,7 @@ type KeyboardEventLike = NativeKeyboardEventLike & {
     shiftKey?: boolean;
     ctrlKey?: boolean;
     metaKey?: boolean;
+    altKey?: boolean;
     nativeEvent?: NativeKeyboardEventLike;
 };
 
@@ -18,5 +19,9 @@ export function isImeComposing(event: KeyboardEventLike) {
 }
 
 export function isPlainEnterKey(event: KeyboardEventLike) {
-    return event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !isImeComposing(event);
+    return event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !isImeComposing(event);
+}
+
+export function isNewlineShortcutKey(event: KeyboardEventLike) {
+    return event.key === "Enter" && (Boolean(event.ctrlKey) || Boolean(event.metaKey)) && !isImeComposing(event);
 }

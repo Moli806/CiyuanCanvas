@@ -253,6 +253,9 @@ export function CanvasNodePromptPanel({ ctx, session, mode, onImageSettingsOpenC
                         style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text }}
                         placeholder={promptPlaceholder}
                     />
+                    <p className="mt-2 text-xs" style={{ color: theme.node.muted }}>
+                        按 Enter 可直接换行分段，编辑完成后关闭弹窗点击发送按钮生成；普通输入框支持 Shift+Enter / Ctrl+Enter 换行。
+                    </p>
                 </div>
             </CanvasDialog>
         </motion.div>
