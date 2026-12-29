@@ -3,12 +3,14 @@ import { Cpu } from "lucide-react";
 import ClaudeColor from "@lobehub/icons/es/Claude/components/Color";
 import DeepSeekColor from "@lobehub/icons/es/DeepSeek/components/Color";
 import DoubaoColor from "@lobehub/icons/es/Doubao/components/Color";
+import ElevenLabsMono from "@lobehub/icons/es/ElevenLabs/components/Mono";
 import GeminiColor from "@lobehub/icons/es/Gemini/components/Color";
 import GrokMono from "@lobehub/icons/es/Grok/components/Mono";
 import HappyHorseMono from "@lobehub/icons/es/HappyHorse/components/Mono";
 import HunyuanColor from "@lobehub/icons/es/Hunyuan/components/Color";
 import KimiColor from "@lobehub/icons/es/Kimi/components/Color";
 import KlingColor from "@lobehub/icons/es/Kling/components/Color";
+import MetaColor from "@lobehub/icons/es/Meta/components/Color";
 import MidjourneyMono from "@lobehub/icons/es/Midjourney/components/Mono";
 import MinimaxColor from "@lobehub/icons/es/Minimax/components/Color";
 import MoonshotMono from "@lobehub/icons/es/Moonshot/components/Mono";
@@ -70,6 +72,10 @@ const ICONS: Record<string, BrandIcon> = {
     "Moonshot.Color": MoonshotMono,
     Midjourney: MidjourneyMono,
     "Midjourney.Color": MidjourneyMono,
+    Meta: MetaColor,
+    "Meta.Color": MetaColor,
+    ElevenLabs: ElevenLabsMono,
+    "ElevenLabs.Color": ElevenLabsMono,
     Stepfun: StepfunMono,
     "Stepfun.Color": StepfunMono,
     XiaomiMiMo: XiaomiMiMoMono,

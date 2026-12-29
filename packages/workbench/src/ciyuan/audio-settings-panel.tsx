@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import {
     AUDIO_FORMAT_LABELS,
@@ -129,6 +129,18 @@ export function CiyuanAudioSettingsPanel({
     const voiceValue = sanitizeCiyuanVoice(config.audioVoice, modelName);
     const voiceIncompatible = Boolean(rawVoice && !voiceValue && !isLegacyOpenAiVoice(rawVoice) && !isVoiceCompatibleWithModel(rawVoice, modelName));
     const voicePresets = spec?.supports_voice === false ? [] : getCiyuanVoicePresets(modelName);
+    const [voiceSearch, setVoiceSearch] = useState("");
+    const showVoiceSearch = voicePresets.length > 24;
+    const filteredVoicePresets = useMemo(() => {
+        const keyword = voiceSearch.trim().toLowerCase();
+        if (!showVoiceSearch || !keyword) return voicePresets;
+        return voicePresets.filter((preset) =>
+            preset.label.toLowerCase().includes(keyword)
+            || (preset.category || "").toLowerCase().includes(keyword)
+            || preset.id.toLowerCase().includes(keyword),
+        );
+    }, [showVoiceSearch, voicePresets, voiceSearch]);
+    const isElevenLabs = modelName === "ElevenLabs-V4";
 
     return (
         <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
@@ -170,8 +182,20 @@ export function CiyuanAudioSettingsPanel({
                 </p>
             )}
             {spec?.supports_voice !== false ? (
-                <SettingGroup title="音色选择（可选，留空使用默认音色）" color={theme.node.muted}>
-                    <div className="thin-scrollbar grid max-h-44 grid-cols-2 gap-1.5 overflow-y-auto pr-1">
+                <SettingGroup title={showVoiceSearch ? `音色选择（${voicePresets.length} 款官方音色，留空使用默认）` : "音色选择（可选，留空使用默认音色）"} color={theme.node.muted}>
+                    {showVoiceSearch ? (
+                        <input
+                            type="search"
+                            value={voiceSearch}
+                            placeholder="搜索音色（如 粤语 / 台式 / 解说 / 故事）"
+                            aria-label="搜索音色"
+                            className="h-8 w-full rounded-xl border bg-transparent px-3 text-xs outline-none"
+                            style={{ borderColor: theme.node.stroke, color: theme.node.text, WebkitTextFillColor: theme.node.text }}
+                            onChange={(event) => setVoiceSearch(event.target.value)}
+                            onMouseDown={(event) => event.stopPropagation()}
+                        />
+                    ) : null}
+                    <div className={`thin-scrollbar grid ${showVoiceSearch ? "max-h-56" : "max-h-44"} grid-cols-2 gap-1.5 overflow-y-auto pr-1`}>
                         <OptionPill
                             selected={!voiceValue}
                             theme={theme}
@@ -179,17 +203,27 @@ export function CiyuanAudioSettingsPanel({
                         >
                             默认音色
                         </OptionPill>
-                        {voicePresets.map((preset) => (
+                        {filteredVoicePresets.map((preset) => (
                             <OptionPill
                                 key={preset.id}
                                 selected={voiceValue === preset.id}
                                 theme={theme}
                                 onClick={() => onConfigChange("audioVoice", preset.id)}
                             >
-                                <span className="truncate">{preset.label}</span>
+                                <span className="truncate" title={preset.category ? `${preset.label} · ${preset.category}` : preset.label}>{preset.label}</span>
                             </OptionPill>
                         ))}
                     </div>
+                    {showVoiceSearch && filteredVoicePresets.length === 0 ? (
+                        <p className="text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                            未找到匹配的音色，请更换关键词或清空搜索。
+                        </p>
+                    ) : null}
+                    {isElevenLabs ? (
+                        <p className="text-[11px] leading-4" style={{ color: theme.node.muted }}>
+                            台词内支持情绪与音效标签，例如 [轻笑]、[叹气]、[低语]、[停顿]、[掌声]。
+                        </p>
+                    ) : null}
                     <input
                         type="text"
                         value={voiceValue}

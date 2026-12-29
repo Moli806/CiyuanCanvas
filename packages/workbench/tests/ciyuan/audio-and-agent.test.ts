@@ -394,6 +394,12 @@ test("图片超清 prompt-optional rules, audio char_tier pricing, voice compati
             transport: "media-task",
             audio: { mode: "tts", max_prompt: 3000, supports_voice: true, supports_format: true },
         },
+        {
+            id: "ElevenLabs-V4",
+            capability: "audio",
+            transport: "media-task",
+            audio: { mode: "tts", max_prompt: 3000, supports_voice: true, supports_format: false },
+        },
     ]);
 
     assert.equal(isImagePromptOptional("图片超清"), true);
@@ -449,6 +455,37 @@ test("图片超清 prompt-optional rules, audio char_tier pricing, voice compati
 
     assert.equal(hasBrandIcon("Stepfun.Color"), true);
     assert.equal(hasBrandIcon("Stepfun"), true);
+    assert.equal(hasBrandIcon("Meta.Color"), true);
+    assert.equal(hasBrandIcon("ElevenLabs"), true);
+
+    const elevenPresets = getCiyuanVoicePresets("ElevenLabs-V4");
+    assert.equal(elevenPresets.length, 72);
+    assert.equal(new Set(elevenPresets.map((item) => item.id)).size, 72);
+    assert.equal(elevenPresets[0]?.id, "9lHjugDhwqoxA5MhX0az");
+    assert.equal(getCiyuanVoiceLabel("E3IuT6dcpXhUwXqAw9Or", "ElevenLabs-V4"), "温暖闲聊男声");
+    assert.equal(sanitizeCiyuanVoice("7592679314714268186", "ElevenLabs-V4"), "");
+    assert.equal(sanitizeCiyuanVoice("zh_female_tuanzi_uranus_bigtts", "ElevenLabs-V4"), "");
+    assert.equal(sanitizeCiyuanVoice("9lHjugDhwqoxA5MhX0az", "Seed-Audio-1.5"), "");
+    assert.equal(sanitizeCiyuanVoice("9lHjugDhwqoxA5MhX0az", "Seed-Audio-1.0"), "");
+    assert.equal(sanitizeCiyuanVoice("E3IuT6dcpXhUwXqAw9Or", "ElevenLabs-V4"), "E3IuT6dcpXhUwXqAw9Or");
+    const elevenPayload = buildAudioGeneratePayload({
+        call: { model: "ElevenLabs-V4", protocol: "ciyuan" } as never,
+        prompt: "[轻笑]你好世界",
+        options: { voice: "E3IuT6dcpXhUwXqAw9Or", format: "wav", sampleRate: "48000" },
+    });
+    assert.deepEqual(elevenPayload, {
+        model: "ElevenLabs-V4",
+        prompt: "[轻笑]你好世界",
+        params: { voice_id: "E3IuT6dcpXhUwXqAw9Or" },
+    });
+
+    const museOrder = ["Midjourney-V8.2", "Muse-Image-2", "Qwen-Image-3.0", "Seedance-2.6-720p", "Muse-Video-2-720p", "Kling-4.5-Preview-1080p", "Qwen-TTS", "ElevenLabs-V4", "MiniMax-Speech-2.8-HD"].sort(compareModelNames);
+    assert.equal(museOrder.indexOf("Qwen-Image-3.0") < museOrder.indexOf("Muse-Image-2"), true);
+    assert.equal(museOrder.indexOf("Muse-Image-2") < museOrder.indexOf("Midjourney-V8.2"), true);
+    assert.equal(museOrder.indexOf("Kling-4.5-Preview-1080p") < museOrder.indexOf("Muse-Video-2-720p"), true);
+    assert.equal(museOrder.indexOf("Muse-Video-2-720p") < museOrder.indexOf("Seedance-2.6-720p"), true);
+    assert.equal(museOrder.indexOf("MiniMax-Speech-2.8-HD") < museOrder.indexOf("ElevenLabs-V4"), true);
+    assert.equal(museOrder.indexOf("ElevenLabs-V4") < museOrder.indexOf("Qwen-TTS"), true);
 
     const input = ["qwen3.8-flash", "Hy4", "qwen4-max", "Hy4-flash", "qwen3.8-max", "Step-5", "glm-5.3"];
     const sorted = [...input].sort(compareModelNames);
